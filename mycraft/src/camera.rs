@@ -20,10 +20,11 @@ fn camera_follow(
 ) {
     let player_pos = player.translation;
 
-    // smoothing rates: rendered yaw/pitch/dist chase their targets. A rate of
-    // ~14/s reaches ~63% of the input delta in one tick — fast enough to feel
-    // 1:1, slow enough to kill the steppy mouse sampling.
-    let k = (14.0 * time.delta_secs()).min(1.0);
+    // Smoothing rates. Look is nearly 1:1 (a very fast chase just to melt
+    // mouse-sampling steps — anything slower reads as "laggy" when dragging);
+    // zoom keeps a visible ease so wheel flicks glide instead of snapping.
+    let look_k = (60.0 * time.delta_secs()).min(1.0);
+    let zoom_k = (12.0 * time.delta_secs()).min(1.0);
 
     // ---- gamepad: right stick rotates, d-pad zooms ----
     for pad in gamepads.iter() {
@@ -77,9 +78,9 @@ fn camera_follow(
     rig.focus = rig.focus.lerp(target_focus, follow);
 
     // ---- chase the look/zoom targets ----
-    rig.yaw += (rig.target_yaw - rig.yaw) * k;
-    rig.pitch += (rig.target_pitch - rig.pitch) * k;
-    rig.dist += (rig.target_dist - rig.dist) * k;
+    rig.yaw += (rig.target_yaw - rig.yaw) * look_k;
+    rig.pitch += (rig.target_pitch - rig.pitch) * look_k;
+    rig.dist += (rig.target_dist - rig.dist) * zoom_k;
 
     if let Ok(mut tf) = cam.single_mut() {
         let dir = Vec3::new(

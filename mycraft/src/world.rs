@@ -105,13 +105,14 @@ impl MapBlueprint {
             _ => (rng.random_range(3..10), rng.random_range(3..10)),
         };
 
-        // two distinct spawn edges (partial Fisher-Yates)
-        let mut edges = [0u8, 1, 2, 3];
-        for k in (1..4).rev() {
-            let r = rng.random_range(0..=k);
-            edges.swap(k, r);
-        }
-        let lanes: Vec<Vec<(i32, i32)>> = edges[..2].iter().map(|&e| gen_lane(&mut rng, e, base)).collect();
+        // two spawn edges on OPPOSITE sides of the map (owner request): pick a
+        // random edge, the second lane always spawns directly across from it —
+        // mobs converge on the base from both ends, never from adjacent edges.
+        // Edge numbering pairs opposites as (0,1)=north/south, (2,3)=west/east,
+        // so XOR 1 flips to the opposite edge.
+        let edge0 = rng.random_range(0..4);
+        let edges = [edge0, edge0 ^ 1];
+        let lanes: Vec<Vec<(i32, i32)>> = edges.iter().map(|&e| gen_lane(&mut rng, e, base)).collect();
         let roads: Vec<HashSet<(i32, i32)>> = lanes.iter().map(|l| road_tiles(l)).collect();
 
         // ponds: two holes, far from the base and clear of all roads
@@ -166,7 +167,22 @@ pub fn init_blueprint(mut commands: Commands) {
 pub fn regen_blueprint(mut bp: ResMut<MapBlueprint>) {
     let seed = rand::rng().random();
     *bp = MapBlueprint::generate(seed);
-    bevy::log::info!("new map: seed={} base={:?}", bp.seed, bp.base);
+    let starts: Vec<String> = bp
+        .lanes
+        .iter()
+        .map(|l| {
+            l.first()
+                .map(|t| format!("({},{})", t.0, t.1))
+                .unwrap_or_default()
+        })
+        .collect();
+    bevy::log::info!(
+        "new map: seed={} base=({},{}) spawns={}",
+        bp.seed,
+        bp.base.0,
+        bp.base.1,
+        starts.join(" ")
+    );
 }
 
 /// Draw the 2-tile-wide gravel road for one lane.
