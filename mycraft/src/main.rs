@@ -55,6 +55,29 @@ fn setup_shared_meshes(
     });
 }
 
+/// F12 saves a screenshot of the primary window to the project root.
+/// Also auto-captures one shot shortly after launch when `MYCRAFT_SHOT_DIR`
+/// is set (used by automated visual checks).
+fn screenshot_key(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    mut n: Local<u32>,
+    mut auto_done: Local<bool>,
+) {
+    let auto = std::env::var_os("MYCRAFT_SHOT_DIR").is_some();
+    let due = auto && !*auto_done && time.elapsed_secs() > 6.0;
+    if keys.just_pressed(KeyCode::F12) || due {
+        *auto_done = true;
+        let dir = std::env::var("MYCRAFT_SHOT_DIR").unwrap_or_else(|_| ".".into());
+        let path = format!("{}/screenshot-{}.png", dir, *n);
+        *n += 1;
+        commands
+            .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+            .observe(bevy::render::view::screenshot::save_to_disk(path));
+    }
+}
+
 fn main() {
     // Controller fix: this Xbox Wireless Controller firmware UUID is missing
     // from gilrs' bundled macOS gamecontrollerdb, so its buttons map to
@@ -91,6 +114,7 @@ fn main() {
         })
         .insert_resource(resources::Game::default())
         .insert_resource(resources::Waypoints(world::lanes()))
+        .add_systems(Update, screenshot_key)
         .add_systems(
             Startup,
             (
@@ -104,6 +128,7 @@ fn main() {
             )
                 .chain(),
         )
+        .add_systems(Update, world::animate_water)
         .add_plugins((
             mobs::MobPlugin,
             towers::TowerPlugin,

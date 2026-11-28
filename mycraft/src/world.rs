@@ -1,3 +1,4 @@
+use bevy::math::Affine2;
 use crate::resources::*;
 use crate::textures::BlockMats;
 use bevy::prelude::*;
@@ -120,11 +121,17 @@ pub fn setup_terrain(
                 (&mats.grass, -0.5)
             };
             let p = tile_to_world(i, j);
-            commands.spawn((
+            let mut e = commands.spawn((
                 Mesh3d(cube.0.clone()),
                 MeshMaterial3d(m.clone()),
                 Transform::from_xyz(p.x, y, p.y),
             ));
+            // water tiles bob gently on their own phase (sea swell)
+            if water.contains(&t) {
+                e.insert(WaterTile {
+                    phase: (i as f32 * 0.9 + j as f32 * 1.3) % std::f32::consts::TAU,
+                });
+            }
         }
     }
 
@@ -272,4 +279,33 @@ pub fn setup_terrain(
     ));
 
     commands.insert_resource(Blocked(blocked));
+}
+
+/// A water surface tile that bobs on the pond swell (`animate_water`).
+#[derive(Component)]
+pub struct WaterTile {
+    /// per-tile phase so the swell travels across the pond
+    pub phase: f32,
+}
+
+/// Bob water tiles + scroll the shared water texture for a flowing look.
+pub fn animate_water(
+    time: Res<Time>,
+    mut tiles: Query<(&WaterTile, &mut Transform)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    water: Query<&MeshMaterial3d<StandardMaterial>, With<WaterTile>>,
+) {
+    let t = time.elapsed_secs();
+    for (tile, mut tf) in tiles.iter_mut() {
+        tf.translation.y = -0.35 + (t * 1.4 + tile.phase).sin() * 0.045;
+    }
+    // scroll UVs on the shared water material (diagonal drift, wraps at 1.0)
+    if let Ok(first) = water.single() {
+        if let Some(mat) = materials.get_mut(&first.0) {
+            mat.uv_transform = Affine2::from_translation(Vec2::new(
+                (t * 0.03) % 1.0,
+                (t * 0.018) % 1.0,
+            ));
+        }
+    }
 }

@@ -522,6 +522,20 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
             ));
         });
 
+    // ---- damage vignette: red border flash on base hits ----
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        // base_color alpha is driven every frame in `update_hud`
+        BackgroundColor(Color::srgba(0.85, 0.05, 0.05, 0.0)),
+        DamageVignette,
+        Pickable::IGNORE,
+    ));
+
     // ---- game over overlay ----
     commands
         .spawn((
@@ -789,7 +803,16 @@ fn update_hud(
     selected: Res<SelectedTower>,
     mut texts: Query<(&HudText, &mut Text)>,
     mut buttons: Query<(&TowerButton, &mut BackgroundColor)>,
+    mut vignette: Query<
+        &mut BackgroundColor,
+        (With<DamageVignette>, Without<TowerButton>, Without<SettingsPanel>),
+    >,
 ) {
+    // damage vignette: flash on hit, exponential fade out
+    if let Ok(mut bg) = vignette.single_mut() {
+        let a = game.vignette * 0.45;
+        bg.0.set_alpha(a);
+    }
     for (kind, mut text) in texts.iter_mut() {
         text.0 = match kind {
             HudText::Emeralds => format!("{} emeralds", game.emeralds),
@@ -873,6 +896,13 @@ fn game_over_overlay(game: Res<Game>, mut panel: Single<&mut Visibility, With<Ga
     };
 }
 
+/// Decay the damage vignette; the HUD reads `game.vignette` for alpha.
+fn vignette_decay(mut game: ResMut<Game>, time: Res<Time>) {
+    if game.vignette > 0.0 {
+        game.vignette = (game.vignette - 1.8 * time.delta_secs()).max(0.0);
+    }
+}
+
 pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
@@ -893,6 +923,7 @@ impl Plugin for UiPlugin {
                     apply_graphics_settings,
                     update_cursor,
                     sync_ui_blocked,
+                    vignette_decay,
                 ),
             );
     }

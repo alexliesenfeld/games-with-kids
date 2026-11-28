@@ -45,6 +45,8 @@ pub struct Game {
     pub max_base_hp: i32,
     pub wave: u32,
     pub game_over: bool,
+    /// red flash energy 0..1 for the damage vignette (decays every frame)
+    pub vignette: f32,
 }
 
 /// User settings, edited live by the settings screen (P key / Start button).
@@ -94,6 +96,7 @@ impl Default for Game {
             max_base_hp: 20,
             wave: 1,
             game_over: false,
+            vignette: 0.0,
         }
     }
 }
@@ -223,12 +226,22 @@ pub struct Projectile {
 }
 
 /// Camera control rig: orbits `focus` at `dist`, `yaw`/`pitch` in radians.
+/// Also carries screen-shake state, decayed in `camera_follow`.
 #[derive(Resource)]
 pub struct CameraRig {
     pub focus: Vec3,
     pub dist: f32,
     pub yaw: f32,
     pub pitch: f32,
+    /// remaining shake energy (0 = still); triggers random offsets
+    pub shake: f32,
+}
+
+impl CameraRig {
+    /// Add `amount` seconds of shake energy (clamped).
+    pub fn add_shake(&mut self, amount: f32) {
+        self.shake = (self.shake + amount).clamp(0.0, 1.2);
+    }
 }
 
 impl Default for CameraRig {
@@ -238,9 +251,15 @@ impl Default for CameraRig {
             dist: 11.0,
             yaw: 0.8,
             pitch: 0.55,
+            shake: 0.0,
         }
     }
 }
+
+/// Red flash / vignette overlay when the base takes damage. Alpha driven by
+/// `Game::vignette` (set in waves.rs on base hits, decayed in `update_hud`).
+#[derive(Component)]
+pub struct DamageVignette;
 
 /// Translucent build-preview cube following the mouse.
 #[derive(Component)]

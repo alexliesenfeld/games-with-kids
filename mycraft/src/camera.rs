@@ -2,6 +2,7 @@ use crate::player::{deadzone, Player};
 use crate::resources::*;
 use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
 use bevy::prelude::*;
+use rand::RngExt;
 
 /// Third-person camera: orbits the player. Right-drag rotates, wheel zooms.
 /// Rotation speed and Y inversion come from the `Settings` resource
@@ -74,6 +75,22 @@ fn camera_follow(
         );
         tf.translation = rig.focus + dir * rig.dist;
         tf.look_at(rig.focus, Vec3::Y);
+
+        // ---- screen shake (explosions, base hits) ----
+        if rig.shake > 0.0 {
+            // decay
+            rig.shake = (rig.shake - 2.2 * time.delta_secs()).max(0.0);
+            // random offset & roll scaled by remaining energy
+            let mut rng = rand::rng();
+            let e = rig.shake * rig.shake; // ease-in: gentle start, punchy peak
+            let off = Vec3::new(
+                rng.random_range(-1.0..1.0),
+                rng.random_range(-0.4..0.4),
+                rng.random_range(-1.0..1.0),
+            ) * e * 0.35;
+            tf.translation += off;
+            tf.rotate_z(rng.random_range(-1.0..1.0) * e * 0.035);
+        }
     }
 }
 

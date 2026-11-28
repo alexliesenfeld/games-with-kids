@@ -270,6 +270,7 @@ fn mob_movement(
     mut materials: ResMut<Assets<StandardMaterial>>,
     lib: Res<crate::audio::SoundLibrary>,
     mut game: ResMut<Game>,
+    mut rig: ResMut<CameraRig>,
     mut mobs: Query<(
         Entity,
         &mut Transform,
@@ -319,9 +320,12 @@ fn mob_movement(
             if idx.0 >= lane_wp.len() - 1 {
                 // reached the base
                 game.base_hp -= mob.damage;
+                game.vignette = 1.0;
+                rig.add_shake(0.25);
                 crate::audio::play_at(&mut commands, &lib.base_hit, tf.translation, 0.7, 1.0);
                 if mob.kind == MobKind::Creeper {
-                    // boom!
+                    // boom! big shake: it's an explosion on your doorstep
+                    rig.add_shake(0.9);
                     crate::fx::poof(
                         &mut commands,
                         tf.translation,
