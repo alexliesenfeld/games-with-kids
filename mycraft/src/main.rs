@@ -1,0 +1,108 @@
+mod audio;
+mod camera;
+mod fx;
+mod mobs;
+mod player;
+mod resources;
+mod sky;
+mod textures;
+mod towers;
+mod ui;
+mod waves;
+mod world;
+
+use bevy::prelude::*;
+
+fn setup_camera_and_light(mut commands: Commands) {
+    // the CameraRig resource (from CameraPlugin) drives this camera every frame;
+    // the sun/moon light comes from SkyPlugin
+    commands.spawn((
+        Camera3d::default(),
+        Transform::from_xyz(0.0, 21.0, 25.0),
+        bevy::post_process::bloom::Bloom {
+            intensity: 0.25,
+            ..default()
+        },
+        // spatial audio: sounds played via audio::play_at pan/attenuate
+        // relative to this listener (ears ~40 cm apart)
+        bevy::audio::SpatialListener::new(0.4),
+    ));
+}
+
+fn setup_shared_meshes(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.insert_resource(resources::CubeMesh(
+        meshes.add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0))),
+    ));
+    // seed one material so the assets map is warm; individual colors added on demand
+    materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        ..default()
+    });
+}
+
+fn main() {
+    // Controller fix: this Xbox Wireless Controller firmware UUID is missing
+    // from gilrs' bundled macOS gamecontrollerdb, so its buttons map to
+    // nothing. Inject the standard Xbox mapping before gilrs starts.
+    if std::env::var_os("SDL_GAMECONTROLLERCONFIG").is_none() {
+        // safe: single-threaded startup, before any thread spawns
+        unsafe { std::env::set_var(
+            "SDL_GAMECONTROLLERCONFIG",
+            "030000005e040000220b000022050000,Xbox Wireless Controller,a:b0,b:b1,back:b10,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b12,leftshoulder:b6,leftstick:b13,lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b7,rightstick:b14,righttrigger:a4,rightx:a2,righty:a3,start:b11,x:b3,y:b4,platform:Mac OS X,",
+        ) }
+    }
+
+    App::new()
+        .add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    // resolve assets relative to the project, not the binary
+                    file_path: format!("{}/assets", env!("CARGO_MANIFEST_DIR")),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Mycraft Defense".into(),
+                    resolution: bevy::window::WindowResolution::new(1280, 800),
+                    ..default()
+                }),
+                ..default()
+            }),
+        )
+        .insert_resource(ClearColor(Color::srgb(0.55, 0.78, 0.92)))
+        .insert_resource(bevy::light::GlobalAmbientLight {
+            brightness: 300.0,
+            ..default()
+        })
+        .insert_resource(resources::Game::default())
+        .insert_resource(resources::Waypoints(world::lanes()))
+        .add_systems(
+            Startup,
+            (
+                textures::build_textures,
+                textures::build_block_mats,
+                setup_shared_meshes,
+                world::setup_terrain,
+                sky::spawn_torches,
+                setup_camera_and_light,
+                ui::setup_ui,
+            )
+                .chain(),
+        )
+        .add_plugins((
+            mobs::MobPlugin,
+            towers::TowerPlugin,
+            waves::WavePlugin,
+            ui::UiPlugin,
+            fx::FxPlugin,
+            camera::CameraPlugin,
+            player::PlayerPlugin,
+            sky::SkyPlugin,
+            audio::AudioPlugin,
+        ))
+        .run();
+}

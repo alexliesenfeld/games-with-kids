@@ -1,0 +1,83 @@
+use crate::player::{deadzone, Player};
+use crate::resources::*;
+use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
+use bevy::prelude::*;
+
+/// Third-person camera: orbits the player. Right-drag rotates, wheel zooms.
+fn camera_follow(
+    time: Res<Time>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    gamepads: Query<&Gamepad>,
+    window: Single<&Window>,
+    mut rig: ResMut<CameraRig>,
+    player: Single<&Transform, With<Player>>,
+    mut cam: Query<&mut Transform, (With<Camera3d>, Without<Player>)>,
+) {
+    let player_pos = player.translation;
+
+    // ---- gamepad: right stick rotates, d-pad zooms ----
+    for pad in gamepads.iter() {
+        if let Some(x) = pad.get(GamepadAxis::RightStickX) {
+            rig.yaw -= deadzone(x) * 2.4 * time.delta_secs();
+        }
+        if let Some(y) = pad.get(GamepadAxis::RightStickY) {
+            rig.pitch = (rig.pitch + deadzone(y) * 1.8 * time.delta_secs()).clamp(0.15, 1.35);
+        }
+        if pad.just_pressed(GamepadButton::DPadUp) {
+            rig.dist = (rig.dist * 0.8).clamp(4.0, 30.0);
+        }
+        if pad.just_pressed(GamepadButton::DPadDown) {
+            rig.dist = (rig.dist * 1.25).clamp(4.0, 30.0);
+        }
+    }
+
+    // ---- rotate: right-mouse drag ----
+    if mouse.pressed(MouseButton::Right) {
+        if let Some(cursor) = window.cursor_position() {
+            LAST_POS.with(|lp| {
+                if let Some(prev) = lp.get() {
+                    let d = cursor - prev;
+                    rig.yaw -= d.x * 0.007;
+                    rig.pitch = (rig.pitch + d.y * 0.006).clamp(0.15, 1.35);
+                }
+                lp.set(Some(cursor));
+            });
+        }
+    } else {
+        LAST_POS.with(|lp| lp.set(None));
+    }
+
+    // ---- zoom: mouse wheel ----
+    for ev in wheel.read() {
+        rig.dist = (rig.dist * (-ev.y * 0.14).exp()).clamp(4.0, 30.0);
+    }
+
+    // ---- smoothly follow the player ----
+    let target_focus = player_pos + Vec3::Y * 1.3;
+    let follow = (8.0 * time.delta_secs()).min(1.0);
+    rig.focus = rig.focus.lerp(target_focus, follow);
+
+    if let Ok(mut tf) = cam.single_mut() {
+        let dir = Vec3::new(
+            rig.yaw.sin() * rig.pitch.cos(),
+            rig.pitch.sin(),
+            rig.yaw.cos() * rig.pitch.cos(),
+        );
+        tf.translation = rig.focus + dir * rig.dist;
+        tf.look_at(rig.focus, Vec3::Y);
+    }
+}
+
+thread_local! {
+    static LAST_POS: std::cell::Cell<Option<Vec2>> = const { std::cell::Cell::new(None) };
+}
+
+pub struct CameraPlugin;
+
+impl Plugin for CameraPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<CameraRig>()
+            .add_systems(Update, camera_follow);
+    }
+}
