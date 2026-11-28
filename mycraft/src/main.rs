@@ -12,6 +12,10 @@ mod ui;
 mod waves;
 mod world;
 use bevy::prelude::*;
+use crate::player::Player;
+use crate::resources::CubeMesh;
+use crate::textures::BlockMats;
+use crate::towers::{TowerKind, spawn_tower};
 
 fn setup_camera_and_light(mut commands: Commands) {
     // the CameraRig resource (from CameraPlugin) drives this camera every frame;
@@ -153,7 +157,34 @@ fn main() {
         ))
         // automated visual checks: skip the menu and capture the generated map
         .add_systems(Update, auto_play)
+        .add_systems(Update, demo_towers)
         .run();
+}
+
+/// When `MYCRAFT_DEMO_TOWERS` is set, build one of every tower near the player
+/// spawn once textures/meshes exist (visual verification of the redesign).
+fn demo_towers(
+    mut commands: Commands,
+    cube: Option<Res<CubeMesh>>,
+    mats: Option<Res<BlockMats>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    player: Query<&Transform, With<Player>>,
+    mut done: Local<bool>,
+) {
+    if std::env::var_os("MYCRAFT_DEMO_TOWERS").is_none() || *done {
+        return;
+    }
+    let (Some(cube), Some(mats), Ok(player)) = (cube, mats, player.single()) else {
+        return; // Startup systems haven't run yet — retry next frame
+    };
+    *done = true;
+    let p = player.translation;
+    let base = world::world_to_tile(Vec2::new(p.x, p.z));
+    for (n, kind) in TowerKind::all().iter().enumerate() {
+        let tile = (base.0 + (n as i32 % 3) * 2 - 2, base.1 + (n as i32 / 3) * 2 - 2);
+        spawn_tower(&mut commands, *kind, tile, &cube, &mats, &mut materials);
+    }
+    bevy::log::info!("demo towers spawned around {:?}", base);
 }
 
 /// When `MYCRAFT_AUTO_PLAY` is set, start the game automatically ~8s after

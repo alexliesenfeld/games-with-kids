@@ -52,7 +52,7 @@ impl TowerKind {
     pub fn stats(self) -> (u32, f32, f32, f32, f32) {
         match self {
             TowerKind::Archer => (50, 6.0, 0.55, 8.0, 0.0),
-            TowerKind::SnowGolem => (75, 3.5, 1.0, 0.0, 0.0),
+            TowerKind::SnowGolem => (75, 4.0, 1.1, 2.0, 0.0), // snowball hit + chill
             TowerKind::Cannon => (120, 7.0, 2.2, 18.0, 1.8),
             TowerKind::Blaze => (150, 5.0, 1.2, 4.0, 0.0), // damage + sets fire
             TowerKind::EnderCrystal => (200, 6.5, 1.6, 14.0, 0.0), // chain lightning
@@ -80,7 +80,7 @@ impl TowerKind {
     pub fn name(self) -> &'static str {
         match self {
             TowerKind::Archer => "Archer Tower",
-            TowerKind::SnowGolem => "Snow Golem",
+            TowerKind::SnowGolem => "Snow Tower",
             TowerKind::Cannon => "TNT Cannon",
             TowerKind::Blaze => "Blaze Tower",
             TowerKind::EnderCrystal => "Ender Crystal",
@@ -127,7 +127,11 @@ pub struct LaserMesh(pub Handle<Mesh>);
 
 /// A laser beam fading out over its lifetime.
 #[derive(Component)]
-pub struct LaserBeam(pub Timer);
+pub struct LaserBeam {
+    pub timer: Timer,
+    /// initial x/y thickness, kept so both glow layers fade proportionally
+    pub base: f32,
+}
 
 #[derive(Clone, Copy)]
 pub enum PanelRequest {
@@ -135,22 +139,34 @@ pub enum PanelRequest {
     Sell,
 }
 
-fn spawn_tower(
+pub fn spawn_tower(
     commands: &mut Commands,
     kind: TowerKind,
     tile: (i32, i32),
     cube: &CubeMesh,
     mats: &BlockMats,
+    materials: &mut Assets<StandardMaterial>,
 ) {
     let p = world::tile_to_world(tile.0, tile.1);
     let (_, _, cd, _, _) = kind.stats();
 
-    let trim_mat = mats.cobble.clone();
-    let head_scale = Vec3::new(0.65, 0.9, 0.65);
+    // glowing specialty materials: ice core (snow), flame licks (blaze),
+    // ender crystal — emissive so Bloom picks them up at night
+    let mut glow = |color: Color, strength: f32| {
+        materials.add(StandardMaterial {
+            base_color: color,
+            emissive: LinearRgba::from(color) * strength,
+            ..default()
+        })
+    };
+    let ice_glow = glow(Color::srgb(0.65, 0.85, 1.0), 1.4);
+    let fire_glow = glow(Color::srgb(1.0, 0.55, 0.1), 2.2);
+    let crystal_glow = glow(Color::srgb(0.75, 0.35, 1.0), 2.0);
 
     commands
         .spawn((Transform::from_xyz(p.x, 0.0, p.y), Visibility::default()))
-        .with_children(|c| {            // cobblestone pillar base (two steps)
+        .with_children(|c| {
+            // shared stepped cobblestone base for every tower
             c.spawn((
                 Mesh3d(cube.0.clone()),
                 MeshMaterial3d(mats.cobble.clone()),
@@ -168,29 +184,145 @@ fn spawn_tower(
                 TowerHead,
                 Recoil { kick: 0.0 },
             ))
-                .with_children(|h| {
-                    let hm: Handle<StandardMaterial> = match kind {
-                        TowerKind::Archer => mats.planks.clone(),
-                        TowerKind::SnowGolem => mats.snow.clone(),
-                        TowerKind::Cannon => mats.tnt.clone(),
-                        TowerKind::Blaze => mats.tnt.clone(),
-                        TowerKind::EnderCrystal => mats.stone.clone(),
-                    };
-                    h.spawn((
-                        Mesh3d(cube.0.clone()),
-                        MeshMaterial3d(hm),
-                        Transform::default().with_scale(head_scale),
-                    ));
-                    // barrel / nose pointing +Z (rotated toward the target)
-                    h.spawn((
-                        Mesh3d(cube.0.clone()),
-                        MeshMaterial3d(trim_mat.clone()),
-                        Transform::from_xyz(0.0, 0.0, head_scale.z / 2.0 + 0.12)
-                            .with_scale(Vec3::new(0.16, 0.16, 0.3)),
-                    ));
-                    if kind == TowerKind::SnowGolem {
-                        // pumpkin-orange nose
-                        // (uses the cobble trim; reads fine at this scale)
+                .with_children(|h| match kind {
+                    // ---- Archer: a great bow — curved limbs + string ----
+                    TowerKind::Archer => {
+                        let wood = mats.planks.clone();
+                        // central grip, forward of the pivot
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(wood.clone()),
+                            Transform::from_xyz(0.0, 0.0, 0.42)
+                                .with_scale(Vec3::new(0.11, 0.34, 0.11)),
+                        ));
+                        // upper & lower limbs angled back into the arc
+                        for side in [-1.0f32, 1.0] {
+                            h.spawn((
+                                Mesh3d(cube.0.clone()),
+                                MeshMaterial3d(wood.clone()),
+                                Transform::from_xyz(0.0, side * 0.24, 0.30)
+                                    .with_rotation(Quat::from_rotation_x(side * 0.85))
+                                    .with_scale(Vec3::new(0.09, 0.5, 0.09)),
+                            ));
+                        }
+                        // string between the limb tips
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.snow.clone()),
+                            Transform::from_xyz(0.0, 0.0, 0.02)
+                                .with_scale(Vec3::new(0.025, 0.98, 0.025)),
+                        ));
+                        // arrow nocked on the string
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(wood.clone()),
+                            Transform::from_xyz(0.0, 0.0, 0.3)
+                                .with_scale(Vec3::new(0.05, 0.05, 0.55)),
+                        ));
+                    }
+                    // ---- Snow Tower: packed-snow blockwork with an ice core ----
+                    TowerKind::SnowGolem => {
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.snow.clone()),
+                            Transform::from_xyz(0.0, -0.1, 0.0)
+                                .with_scale(Vec3::new(0.6, 0.55, 0.6)),
+                        ));
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.snow.clone()),
+                            Transform::from_xyz(0.0, 0.3, 0.0)
+                                .with_scale(Vec3::new(0.44, 0.4, 0.44)),
+                        ));
+                        // glowing ice core showing between the blocks
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(ice_glow.clone()),
+                            Transform::from_xyz(0.0, 0.08, 0.0)
+                                .with_scale(Vec3::new(0.5, 0.5, 0.5)),
+                        ));
+                        // snowball "muzzle" in the mouth of the top block
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.snow.clone()),
+                            Transform::from_xyz(0.0, 0.3, 0.26)
+                                .with_scale(Vec3::splat(0.18)),
+                        ));
+                    }
+                    // ---- TNT Cannon: dark iron mount + real TNT block ----
+                    TowerKind::Cannon => {
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.stone.clone()),
+                            Transform::from_xyz(0.0, -0.05, -0.05)
+                                .with_scale(Vec3::new(0.52, 0.35, 0.52)),
+                        ));
+                        // the TNT charge
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.tnt.clone()),
+                            Transform::from_xyz(0.0, 0.28, 0.0).with_scale(Vec3::splat(0.48)),
+                        ));
+                        // stubby dark barrel poking out of the block
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.cobble.clone()),
+                            Transform::from_xyz(0.0, 0.3, 0.36)
+                                .with_scale(Vec3::new(0.2, 0.2, 0.34)),
+                        ));
+                    }
+                    // ---- Blaze: obsidian brazier with orbiting fire ----
+                    TowerKind::Blaze => {
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.cobble.clone()),
+                            Transform::from_xyz(0.0, -0.15, 0.0)
+                                .with_scale(Vec3::new(0.5, 0.3, 0.5)),
+                        ));
+                        // blazing core
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.tnt.clone()),
+                            Transform::from_xyz(0.0, 0.2, 0.0).with_scale(Vec3::splat(0.34)),
+                        ));
+                        // orbiting flame licks (animated in tower_flair)
+                        for i in 0..3 {
+                            h.spawn((
+                                Mesh3d(cube.0.clone()),
+                                MeshMaterial3d(fire_glow.clone()),
+                                Transform::from_xyz(0.0, 0.2, 0.0).with_scale(Vec3::splat(0.14)),
+                                OrbitFlame {
+                                    phase: i as f32 * std::f32::consts::TAU / 3.0,
+                                },
+                            ));
+                        }
+                    }
+                    // ---- Ender Crystal: floating rotating purple crystal ----
+                    TowerKind::EnderCrystal => {
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(mats.stone.clone()),
+                            Transform::from_xyz(0.0, -0.2, 0.0)
+                                .with_scale(Vec3::new(0.42, 0.3, 0.42)),
+                        ));
+                        // bedrock-style claws holding the crystal
+                        for side in [-1.0f32, 1.0] {
+                            h.spawn((
+                                Mesh3d(cube.0.clone()),
+                                MeshMaterial3d(mats.cobble.clone()),
+                                Transform::from_xyz(side * 0.2, -0.05, 0.0)
+                                    .with_rotation(Quat::from_rotation_z(side * 0.7))
+                                    .with_scale(Vec3::new(0.1, 0.4, 0.1)),
+                            ));
+                        }
+                        h.spawn((
+                            Mesh3d(cube.0.clone()),
+                            MeshMaterial3d(crystal_glow.clone()),
+                            Transform::from_xyz(0.0, 0.4, 0.0)
+                                .with_rotation(Quat::from_rotation_z(0.6))
+                                .with_scale(Vec3::new(0.3, 0.44, 0.3)),
+                            CrystalCore,
+                        ));
                     }
                 });
         })
@@ -269,6 +401,7 @@ fn try_build_at(
     player_pos: Vec3,
     cube: &CubeMesh,
     mats: &BlockMats,
+    materials: &mut Assets<StandardMaterial>,
 ) -> bool {
     if !world::in_bounds(tile) || blocked.0.contains(&tile) || is_occupied(tile) {
         return false;
@@ -282,7 +415,7 @@ fn try_build_at(
         return false;
     }
     game.emeralds -= cost;
-    spawn_tower(commands, kind, tile, cube, mats);
+    spawn_tower(commands, kind, tile, cube, mats, materials);
     true
 }
 
@@ -492,6 +625,7 @@ fn controller_build(
                     pt,
                     &cube,
                     &mats,
+                    &mut materials,
                 );
             }
         }
@@ -535,20 +669,44 @@ fn setup_ghost(
         Visibility::Hidden,
         BuildGhost,
     ));
+    // Range indicator: a flat translucent disc (the actual shootable area)
+    // with a thin torus border. NOTE: Torus::new(minor, major) — the old
+    // Torus::new(5.9, 6.1) built a donut with a near-max-thickness tube that
+    // looked like an arch, not a range circle (owner report).
     let ring_mat = materials.add(StandardMaterial {
-        base_color: Color::srgba(1.0, 1.0, 0.6, 0.35),
+        base_color: Color::srgba(1.0, 1.0, 0.6, 0.16),
         alpha_mode: AlphaMode::Blend,
+        unlit: true, // flat overlay look — no shading artifacts
+        cull_mode: None,
         ..default()
     });
+    // Circle is in the XY plane; rotate -90° about X so its face points UP.
     let mut ring_tf = Transform::from_xyz(0.0, 0.06, 0.0);
-    ring_tf.rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-    commands.spawn((
-        Mesh3d(meshes.add(Mesh::from(bevy::math::primitives::Torus::new(5.9, 6.1)))),
-        MeshMaterial3d(ring_mat),
-        ring_tf,
-        Visibility::Hidden,
-        RangeRing,
-    ));
+    ring_tf.rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    commands
+        .spawn((
+            Mesh3d(meshes.add(Mesh::from(bevy::math::primitives::Circle::new(6.0)))),
+            MeshMaterial3d(ring_mat.clone()),
+            ring_tf,
+            Visibility::Hidden,
+            RangeRing,
+        ))
+        .with_children(|ring| {
+            // crisp border: thin torus (minor 0.09, major 6.0), same plane
+            let border_mat = materials.add(StandardMaterial {
+                base_color: Color::srgba(1.0, 1.0, 0.6, 0.6),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                cull_mode: None,
+                ..default()
+            });
+            ring.spawn((
+                Mesh3d(meshes.add(Mesh::from(bevy::math::primitives::Torus::new(
+                    0.09, 6.0,
+                )))),
+                MeshMaterial3d(border_mat),
+            ));
+        });
     commands.insert_resource(LaserMesh(meshes.add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)))));
 }
 
@@ -560,24 +718,57 @@ fn spawn_laser(
     color: Vec3,
     laser_mesh: &LaserMesh,
     laser_mats: &mut Assets<LaserMaterial>,
+    cube: &CubeMesh,
+    materials: &mut Assets<StandardMaterial>,
 ) {
     let mid = (from + to) / 2.0;
     let len = from.distance(to).max(0.1);
     let dir = (to - from).normalize_or_zero();
     let quat = Quat::from_rotation_arc(Vec3::Z, dir);
     let freq = 1.6 / len; // ~10 stripes along the beam
-    commands.spawn((
-        Mesh3d(laser_mesh.0.clone()),
-        MeshMaterial3d(laser_mats.add(LaserMaterial {
-            color_time: Vec4::new(color.x, color.y, color.z, rand::rng().random_range(0.0..10.0)),
+    let mut new_mat = |rgb: Vec3| {
+        laser_mats.add(LaserMaterial {
+            color_time: Vec4::new(rgb.x, rgb.y, rgb.z, rand::rng().random_range(0.0..10.0)),
             beam_start: Vec4::new(from.x, from.y, from.z, 0.0),
             beam_dir: Vec4::new(dir.x, dir.y, dir.z, freq),
-        })),
+        })
+    };
+    // hot white-violet core
+    commands.spawn((
+        Mesh3d(laser_mesh.0.clone()),
+        MeshMaterial3d(new_mat(color * 0.7 + Vec3::ONE * 0.45)),
         Transform::from_translation(mid)
             .with_rotation(quat)
-            .with_scale(Vec3::new(0.16, 0.16, len)),
-        LaserBeam(Timer::from_seconds(0.18, TimerMode::Once)),
+            .with_scale(Vec3::new(0.09, 0.09, len)),
+        LaserBeam {
+            timer: Timer::from_seconds(0.22, TimerMode::Once),
+            base: 0.09,
+        },
     ));
+    // wide colored glow sheath around the core
+    commands.spawn((
+        Mesh3d(laser_mesh.0.clone()),
+        MeshMaterial3d(new_mat(color)),
+        Transform::from_translation(mid)
+            .with_rotation(quat)
+            .with_scale(Vec3::new(0.26, 0.26, len)),
+        LaserBeam {
+            timer: Timer::from_seconds(0.22, TimerMode::Once),
+            base: 0.26,
+        },
+    ));
+    // crackling energy sparks along the beam
+    let mut rng = rand::rng();
+    let spark_col = Color::srgb(
+        (color.x + 0.6).min(1.0),
+        (color.y + 0.4).min(1.0),
+        (color.z + 0.6).min(1.0),
+    );
+    for _ in 0..5 {
+        let f = rng.random_range(0.15..0.95);
+        let p = from + (to - from) * f + Vec3::Y * 0.1;
+        crate::fx::poof(commands, p, spark_col, cube, materials, 1, 1.0, 0.08);
+    }
 }
 
 /// Fade beams out and despawn them.
@@ -587,13 +778,13 @@ fn laser_fade(
     mut beams: Query<(Entity, &mut LaserBeam, &mut Transform)>,
 ) {
     for (e, mut beam, mut tf) in beams.iter_mut() {
-        beam.0.tick(time.delta());
-        if beam.0.is_finished() {
+        beam.timer.tick(time.delta());
+        if beam.timer.is_finished() {
             commands.entity(e).despawn();
             continue;
         }
-        let f = beam.0.fraction(); // 1 -> 0
-        let w = 0.16 * f.max(0.1);
+        let f = beam.timer.fraction(); // 1 -> 0
+        let w = beam.base * f.max(0.08);
         tf.scale.x = w;
         tf.scale.y = w;
     }
@@ -607,6 +798,10 @@ fn ghost_preview(
     mut ring: Single<&mut Transform, (With<RangeRing>, Without<BuildGhost>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     ghost_mat: Query<&MeshMaterial3d<StandardMaterial>, With<BuildGhost>>,
+    ring_mat: Query<
+        &MeshMaterial3d<StandardMaterial>,
+        (With<RangeRing>, Without<BuildGhost>),
+    >,
     window: Single<&Window>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     selected: Res<SelectedTower>,
@@ -675,29 +870,30 @@ fn ghost_preview(
             };
         }
     }
+    // the range disc follows the same green/red validity signal (border keeps
+    // its own material, so only the disc entity's material is touched)
+    if let Ok(mat_handle) = ring_mat.single() {
+        if let Some(mat) = materials.get_mut(&mat_handle.0) {
+            mat.base_color = if valid {
+                Color::srgba(0.55, 1.0, 0.55, 0.16)
+            } else {
+                Color::srgba(1.0, 0.35, 0.35, 0.18)
+            };
+        }
+    }
 }
 
 /// Left-click on the ground to place the selected tower (must be in reach).
 #[allow(clippy::too_many_arguments)]
-fn place_towers(
+/// Keyboard tower selection (1–5 pick, Esc deselect). Split from
+/// `place_towers` to stay under the 16-parameter system limit.
+fn tower_selection(
     mut commands: Commands,
-    mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    window: Single<&Window>,
-    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
-    cube: Res<CubeMesh>,
-    mats: Res<BlockMats>,
-    blocked: Res<Blocked>,
-    player: Query<&Transform, With<Player>>,
-    mut game: ResMut<Game>,
     mut selected: ResMut<SelectedTower>,
-    mut selected_entity: ResMut<SelectedTowerEntity>,
-    towers: Query<(Entity, &Transform, &Tower)>,
-    interactions: Query<&Interaction, With<Button>>,
     lib: Res<crate::audio::SoundLibrary>,
     ui_blocked: Res<crate::ui::UiBlocked>,
 ) {
-    // settings overlay open: it owns the keyboard & mouse
     if ui_blocked.0 {
         return;
     }
@@ -716,7 +912,26 @@ fn place_towers(
     if keys.just_pressed(KeyCode::Escape) {
         selected.0 = None;
     }
+}
 
+fn place_towers(
+    mut commands: Commands,
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<&Window>,
+    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    cube: Res<CubeMesh>,
+    mats: Res<BlockMats>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    blocked: Res<Blocked>,
+    player: Query<&Transform, With<Player>>,
+    mut game: ResMut<Game>,
+    mut selected: ResMut<SelectedTower>,
+    mut selected_entity: ResMut<SelectedTowerEntity>,
+    towers: Query<(Entity, &Transform, &Tower)>,
+    interactions: Query<&Interaction, With<Button>>,
+    lib: Res<crate::audio::SoundLibrary>,
+    ui_blocked: Res<crate::ui::UiBlocked>,
+) {
     if game.game_over || selected.0.is_none() || !mouse.just_pressed(MouseButton::Left) {
         return;
     }
@@ -773,7 +988,7 @@ fn place_towers(
         return;
     }
     game.emeralds -= cost;
-    spawn_tower(&mut commands, kind, tile, &cube, &mats);
+    spawn_tower(&mut commands, kind, tile, &cube, &mats, &mut materials);
     crate::audio::play_at(&mut commands, &lib.build_place, hit.with_y(0.5), 0.7, 1.0);
 }
 
@@ -821,6 +1036,7 @@ fn tower_shooting(
     mut commands: Commands,
     time: Res<Time>,
     cube: Res<CubeMesh>,
+    mats: Res<BlockMats>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut towers: Query<(&GlobalTransform, &Children, &mut Tower)>,
     heads: Query<&GlobalTransform, With<TowerHead>>,
@@ -835,39 +1051,6 @@ fn tower_shooting(
         let tp = tower_tf.translation();
 
         match tower.kind {
-            TowerKind::SnowGolem => {
-                if tower.cooldown.tick(time.delta()).is_finished() {
-                    tower.cooldown.reset();
-                    let mut fired = false;
-                    for (m_entity, _, m_tf) in mobs.iter() {
-                        if m_tf.translation().distance(tp) <= range {
-                            commands
-                                .entity(m_entity)
-                                .insert(Frozen(Timer::from_seconds(1.2, TimerMode::Once)));
-                            fired = true;
-                        }
-                    }
-                    if fired {
-                        for child in children.iter() {
-                            if let Ok(h_tf) = heads.get(child) {
-                                crate::fx::poof(
-                                    &mut commands,
-                                    h_tf.translation(),
-                                    Color::srgb(0.8, 0.9, 1.0),
-                                    &cube,
-                                    &mut materials,
-                                    4,
-                                    1.2,
-                                    0.12,
-                                );
-                            }
-                        }
-                        // frosty puff; randomized take so bursts don't stack identically
-                        crate::audio::play_at(&mut commands, &lib.shield_hit, tp + Vec3::Y, 0.45, rand::rng().random_range(0.95..1.1));
-                        trigger_recoil(children, &mut recoil_heads);
-                    }
-                }
-            }
             TowerKind::EnderCrystal => {
                 // chain lightning: instant zap, chains to nearby mobs
                 tower.cooldown.tick(time.delta());
@@ -901,7 +1084,16 @@ fn tower_shooting(
                 let purple = Vec3::new(0.75, 0.35, 1.0);
                 for (e, pos) in targets.iter().take(3) {
                     let aim = *pos + Vec3::Y * 0.6;
-                    spawn_laser(&mut commands, prev, aim, purple, &laser_mesh, &mut laser_mats);
+                    spawn_laser(
+                        &mut commands,
+                        prev,
+                        aim,
+                        purple,
+                        &laser_mesh,
+                        &mut laser_mats,
+                        &cube,
+                        &mut materials,
+                    );
                     if let Ok((_, mut mob, _)) = mobs.get_mut(*e) {
                         mob.hp -= damage * mult;
                     }
@@ -930,18 +1122,14 @@ fn tower_shooting(
                 };
                 tower.cooldown.reset();
 
-                let (color, start) = {
+                let start = {
                     let mut s = tp + Vec3::Y * 0.5;
                     for child in children.iter() {
                         if let Ok(h_tf) = heads.get(child) {
                             s = h_tf.translation() + h_tf.forward() * 0.4;
                         }
                     }
-                    match tower.kind {
-                        TowerKind::Archer => (Color::srgb(0.75, 0.6, 0.3), s),
-                        TowerKind::Blaze => (Color::srgb(1.0, 0.55, 0.15), s),
-                        _ => (Color::srgb(0.9, 0.3, 0.2), s),
-                    }
+                    s
                 };
                 crate::fx::flash(&mut commands, start, Color::srgb(1.0, 0.9, 0.4), &cube, &mut materials);
                 // muzzle flash: bigger burst of sparks at the barrel
@@ -951,6 +1139,7 @@ fn tower_shooting(
                     match tower.kind {
                         TowerKind::Blaze => Color::srgb(1.0, 0.6, 0.1),
                         TowerKind::Cannon => Color::srgb(1.0, 0.8, 0.3),
+                        TowerKind::SnowGolem => Color::srgb(0.85, 0.93, 1.0),
                         _ => Color::srgb(1.0, 0.9, 0.5),
                     },
                     &cube,
@@ -962,35 +1151,78 @@ fn tower_shooting(
                 let (snd, spd) = match tower.kind {
                     TowerKind::Cannon => (&lib.cannon_fire, 1.0), // deep thump
                     TowerKind::Blaze => (&lib.laser_light, 0.85), // fire whoosh
+                    TowerKind::SnowGolem => (&lib.shield_hit, 1.15), // frosty thunk
                     _ => (&lib.arrow_hit, 0.8),                   // bow twang
                 };
                 crate::audio::play_at(&mut commands, snd, start, 0.5, spd);
                 trigger_recoil(children, &mut recoil_heads);
 
-                let arc = if tower.kind == TowerKind::Cannon { 2.5 } else { 0.0 };
-                let is_fire = tower.kind == TowerKind::Blaze;
+                // per-kind projectile look & feel
+                let (style, arc, scale, color, emissive, mat) = match tower.kind {
+                    // a real arrow: long thin stick
+                    TowerKind::Archer => (
+                        ProjStyle::Arrow,
+                        0.0,
+                        Vec3::new(0.06, 0.06, 0.5),
+                        Color::srgb(0.72, 0.53, 0.28),
+                        0.6,
+                        None,
+                    ),
+                    // packed snowball with a frosty glow
+                    TowerKind::SnowGolem => (
+                        ProjStyle::Snow,
+                        0.0,
+                        Vec3::splat(0.22),
+                        Color::srgb(0.93, 0.97, 1.0),
+                        0.9,
+                        None,
+                    ),
+                    // an actual TNT block, lobbed on a high arc
+                    TowerKind::Cannon => (
+                        ProjStyle::Tnt,
+                        2.5,
+                        Vec3::splat(0.32),
+                        Color::srgb(1.0, 0.3, 0.2),
+                        0.0,
+                        Some(mats.tnt.clone()),
+                    ),
+                    // roaring fireball
+                    _ => (
+                        ProjStyle::Fire,
+                        0.0,
+                        Vec3::splat(0.22),
+                        Color::srgb(1.0, 0.55, 0.15),
+                        3.0,
+                        None,
+                    ),
+                };
+                let mesh_mat = mat.unwrap_or_else(|| {
+                    materials.add(StandardMaterial {
+                        base_color: color,
+                        emissive: LinearRgba::from(color) * emissive,
+                        ..default()
+                    })
+                });
+                let speed = match tower.kind {
+                    TowerKind::Archer => 16.0,
+                    TowerKind::SnowGolem => 10.0,
+                    TowerKind::Blaze => 10.0,
+                    _ => 9.0,
+                };
                 commands.spawn((
                     Mesh3d(cube.0.clone()),
-                    MeshMaterial3d(materials.add(StandardMaterial {
-                        base_color: color,
-                        emissive: LinearRgba::from(color) * (if is_fire { 3.0 } else { 1.5 }),
-                        ..default()
-                    })),
-                    Transform::from_xyz(start.x, start.y, start.z)
-                        .with_scale(Vec3::splat(if arc > 0.0 { 0.3 } else if is_fire { 0.22 } else { 0.18 })),
+                    MeshMaterial3d(mesh_mat),
+                    Transform::from_xyz(start.x, start.y, start.z).with_scale(scale),
                     Projectile {
                         target,
-                        speed: match tower.kind {
-                            TowerKind::Archer => 14.0,
-                            TowerKind::Blaze => 10.0,
-                            _ => 9.0,
-                        },
+                        speed,
                         damage,
                         splash,
                         arc,
                         start,
                         start_dist: target_dist.max(0.5),
-                        burn: is_fire,
+                        freeze: if style == ProjStyle::Snow { 1.6 } else { 0.0 },
+                        style,
                     },
                 ));
             }
@@ -1005,18 +1237,18 @@ fn projectile_update(
     time: Res<Time>,
     cube: Res<CubeMesh>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut projectiles: Query<(Entity, &mut Transform, &Projectile)>,
     mut mobs: Query<(Entity, &mut Mob, &GlobalTransform)>,
     lib: Res<crate::audio::SoundLibrary>,
 ) {
     for (p_entity, mut p_tf, proj) in projectiles.iter_mut() {
         // glowing/smoky trail behind the projectile
-        let trail = if proj.burn {
-            (Color::srgb(1.0, 0.5, 0.1), 1.0) // fire trail
-        } else if proj.splash > 0.0 {
-            (Color::srgb(0.45, 0.42, 0.4), 0.9) // TNT smoke
-        } else {
-            (Color::srgb(1.0, 0.9, 0.5), 0.4) // faint arrow streak
+        let trail = match proj.style {
+            ProjStyle::Fire => (Color::srgb(1.0, 0.5, 0.1), 1.0),
+            ProjStyle::Tnt => (Color::srgb(0.45, 0.42, 0.4), 0.9),
+            ProjStyle::Snow => (Color::srgb(0.75, 0.9, 1.0), 0.7),
+            ProjStyle::Arrow => (Color::srgb(1.0, 0.9, 0.5), 0.4),
         };
         crate::fx::poof(
             &mut commands,
@@ -1042,15 +1274,38 @@ fn projectile_update(
             // hit!
             mob.hp -= proj.damage;
             let hit_pos = m_tf.translation();
-            if proj.burn {
-                commands.entity(proj.target).insert(Burning {
-                    dps: proj.damage * 0.5,
-                    total: Timer::from_seconds(3.0, TimerMode::Once),
-                    poof: Timer::from_seconds(0.5, TimerMode::Repeating),
-                });
-                crate::audio::play_at(&mut commands, &lib.explosion_crunch, hit_pos, 0.5, rand::rng().random_range(0.95..1.1));
-            } else {
-                crate::audio::play_at(&mut commands, &lib.hit_light, hit_pos, 0.5, rand::rng().random_range(0.95..1.1));
+            match proj.style {
+                ProjStyle::Fire => {
+                    commands.entity(proj.target).insert(Burning {
+                        dps: proj.damage * 0.5,
+                        total: Timer::from_seconds(3.0, TimerMode::Once),
+                        poof: Timer::from_seconds(0.5, TimerMode::Repeating),
+                    });
+                    crate::audio::play_at(&mut commands, &lib.explosion_crunch, hit_pos, 0.5, rand::rng().random_range(0.95..1.1));
+                }
+                ProjStyle::Snow => {
+                    // chill: slows the mob and tints it icy blue (frozen_tint)
+                    commands
+                        .entity(proj.target)
+                        .insert(Frozen(Timer::from_seconds(proj.freeze, TimerMode::Once)));
+                    crate::fx::poof(
+                        &mut commands,
+                        hit_pos,
+                        Color::srgb(0.75, 0.9, 1.0),
+                        &cube,
+                        &mut materials,
+                        5,
+                        1.4,
+                        0.14,
+                    );
+                    crate::audio::play_at(&mut commands, &lib.shield_hit, hit_pos, 0.5, rand::rng().random_range(1.0..1.15));
+                }
+                ProjStyle::Tnt => {
+                    crate::audio::play_at(&mut commands, &lib.explosion_crunch, hit_pos, 0.5, rand::rng().random_range(0.9..1.05));
+                }
+                ProjStyle::Arrow => {
+                    crate::audio::play_at(&mut commands, &lib.hit_light, hit_pos, 0.5, rand::rng().random_range(0.95..1.1));
+                }
             }
             if proj.splash > 0.0 {
                 for (other, mut other_mob, other_tf) in mobs.iter_mut() {
@@ -1060,16 +1315,8 @@ fn projectile_update(
                         other_mob.hp -= proj.damage * 0.6;
                     }
                 }
-                crate::fx::poof(
-                    &mut commands,
-                    hit_pos,
-                    Color::srgb(1.0, 0.6, 0.2),
-                    &cube,
-                    &mut materials,
-                    10,
-                    2.5,
-                    0.25,
-                );
+                // the big visible boom: fireball + shockwave ring + sparks
+                crate::fx::explosion(&mut commands, hit_pos, &cube, &mut materials, &mut meshes);
                 crate::audio::play_at(&mut commands, &lib.explosion, hit_pos, 0.7, rand::rng().random_range(0.9..1.1));
             }
             commands.entity(p_entity).despawn();
@@ -1088,8 +1335,38 @@ fn projectile_update(
                     * (to_target.y.abs() / (flat_dist + 0.001)).clamp(0.0, 1.0);
                 let want = Quat::from_rotation_y(-dir.y.atan2(dir.x));
                 p_tf.rotation = want;
+                // arrows fly point-first: align the long axis with the shot line
+                if proj.style == ProjStyle::Arrow {
+                    let pitch = (to_target.y).atan2(flat_dist);
+                    p_tf.rotation = Quat::from_rotation_y(-dir.y.atan2(dir.x))
+                        * Quat::from_rotation_x(-pitch);
+                }
             }
         }
+    }
+}
+
+/// Idle flair: blaze flames orbit their core, the ender crystal spins & bobs.
+fn tower_flair(
+    time: Res<Time>,
+    mut flames: Query<(&OrbitFlame, &mut Transform), Without<CrystalCore>>,
+    mut crystals: Query<&mut Transform, (With<CrystalCore>, Without<OrbitFlame>)>,
+) {
+    let t = time.elapsed_secs();
+    for (flame, mut tf) in flames.iter_mut() {
+        let a = t * 2.4 + flame.phase;
+        tf.translation = Vec3::new(
+            a.cos() * 0.42,
+            0.2 + 0.1 * (t * 3.1 + flame.phase).sin(),
+            a.sin() * 0.42,
+        );
+        // flames flicker in size
+        let s = 0.13 + 0.04 * (t * 7.0 + flame.phase * 2.0).sin();
+        tf.scale = Vec3::splat(s);
+    }
+    for mut tf in crystals.iter_mut() {
+        tf.rotation = Quat::from_rotation_y(t * 1.7) * Quat::from_rotation_z(0.6);
+        tf.translation.y = 0.4 + 0.09 * (t * 2.1).sin();
     }
 }
 
@@ -1149,6 +1426,7 @@ impl Plugin for TowerPlugin {
                 Update,
                 (
                     ghost_preview,
+                    tower_selection,
                     place_towers,
                     upgrade_tower_simple,
                     controller_build,
@@ -1157,6 +1435,7 @@ impl Plugin for TowerPlugin {
                     tower_aim,
                     tower_recoil,
                     badge_bob,
+                    tower_flair,
                     tower_shooting,
                     projectile_update,
                 )

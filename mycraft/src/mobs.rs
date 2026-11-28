@@ -245,6 +245,13 @@ pub fn spawn_mob(
             reward,
             damage,
         })
+        .insert(MobMats {
+            body: body_mat,
+            head: head_mat,
+            body_col,
+            head_col,
+            tinted: false,
+        })
         .insert(PathIdx(1))
         .insert(LaneId(lane))
         .insert(LaneOffset(rng.random_range(-0.32..0.32)))
@@ -368,6 +375,18 @@ fn mob_movement(
         tf.rotation = Quat::from_rotation_y(-angle + std::f32::consts::FRAC_PI_2);
         tf.translation.y = (time.elapsed_secs() * 6.0 * speed).sin() * 0.03;
     }
+}
+
+/// The mob's own body/head materials + their original colors, so a frozen mob
+/// can be tinted icy blue and restored afterwards (materials are per-mob).
+#[derive(Component)]
+pub struct MobMats {
+    pub body: Handle<StandardMaterial>,
+    pub head: Handle<StandardMaterial>,
+    pub body_col: Color,
+    pub head_col: Color,
+    /// whether we're currently tinted (avoids rewriting materials every frame)
+    pub tinted: bool,
 }
 
 /// Animate limbs: swing legs and arms with each mob's walk cycle.
@@ -504,6 +523,54 @@ fn fuse_strobe(
     }
 }
 
+/// Icy-blue tint on frozen mobs: lerps their body/head materials toward frost
+/// blue for exactly as long as they're slowed (`Frozen`), then restores the
+/// original colors.
+fn frozen_tint(
+    mut mobs: Query<(&Frozen, &mut MobMats)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for (_frozen, mut mats) in mobs.iter_mut() {
+        if mats.tinted {
+            continue;
+        }
+        mats.tinted = true;
+        let chill = |c: Color| {
+            let s = c.to_srgba();
+            Color::srgb(
+                s.red * 0.45 + 0.25,
+                s.green * 0.55 + 0.35,
+                s.blue * 0.6 + 0.65,
+            )
+        };
+        if let Some(m) = materials.get_mut(&mats.body) {
+            m.base_color = chill(mats.body_col);
+        }
+        if let Some(m) = materials.get_mut(&mats.head) {
+            m.base_color = chill(mats.head_col);
+        }
+    }
+}
+
+/// Restore untinted mob materials once their freeze expires.
+fn frozen_untint(
+    mut mobs: Query<&mut MobMats, Without<Frozen>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for mut mats in mobs.iter_mut() {
+        if !mats.tinted {
+            continue;
+        }
+        mats.tinted = false;
+        if let Some(m) = materials.get_mut(&mats.body) {
+            m.base_color = mats.body_col;
+        }
+        if let Some(m) = materials.get_mut(&mats.head) {
+            m.base_color = mats.head_col;
+        }
+    }
+}
+
 /// Blaze fireballs set mobs on fire: damage over time + flame particles.
 fn burn_damage(
     mut commands: Commands,
@@ -551,6 +618,8 @@ impl Plugin for MobPlugin {
                 mob_death,
                 health_bars,
                 fuse_strobe,
+                frozen_tint,
+                frozen_untint,
             )
                 .run_if(in_state(crate::menu::GameState::InGame)),
         );

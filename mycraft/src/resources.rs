@@ -178,6 +178,17 @@ pub struct Limb {
 #[derive(Component)]
 pub struct TowerHead;
 
+/// Blaze tower: small fire cube orbiting the head (animated in tower_flair).
+#[derive(Component)]
+pub struct OrbitFlame {
+    /// angle offset around the orbit
+    pub phase: f32,
+}
+
+/// Ender crystal: the floating purple core (spins + bobs in tower_flair).
+#[derive(Component)]
+pub struct CrystalCore;
+
 /// Recoil state for a tower head: kicks back on fire, springs forward.
 #[derive(Component)]
 pub struct Recoil {
@@ -212,7 +223,7 @@ pub struct Tower {
     pub level: u32,
 }
 
-/// An arrow / TNT flying toward a mob.
+/// An arrow / snowball / TNT / fireball flying toward a mob.
 #[derive(Component)]
 pub struct Projectile {
     pub target: Entity,
@@ -225,8 +236,22 @@ pub struct Projectile {
     pub start: Vec3,
     /// total horizontal distance at launch
     pub start_dist: f32,
-    /// blaze fireball: sets the target on fire
-    pub burn: bool,
+    /// snowball: freeze (slow + blue tint) the target for this many seconds
+    pub freeze: f32,
+    pub style: ProjStyle,
+}
+
+/// Visual/mechanical style of a projectile: drives mesh, trail and hit fx.
+#[derive(Clone, Copy, PartialEq)]
+pub enum ProjStyle {
+    /// thin wooden arrow, points along its velocity
+    Arrow,
+    /// white snowball: small hit + chills the target blue
+    Snow,
+    /// a real TNT block on a high arc, big visible explosion
+    Tnt,
+    /// blazing fireball: sets the target on fire
+    Fire,
 }
 
 /// Camera control rig: orbits `focus` at `dist`, `yaw`/`pitch` in radians.
