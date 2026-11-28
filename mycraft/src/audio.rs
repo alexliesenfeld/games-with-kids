@@ -163,7 +163,8 @@ pub struct SoundLibrary {
 }
 
 fn load_library(server: &AssetServer) -> SoundLibrary {
-    let h = |name: &str| server.load(format!("sounds/{name}.ogg"));
+    // All samples are WAV (PCM) — see start_music() note on why not OGG.
+    let h = |name: &str| server.load(format!("sounds/{name}.wav"));
     let hs = |names: &[&str]| -> Vec<Handle<AudioSource>> {
         names.iter().map(|n| h(n)).collect()
     };
@@ -352,18 +353,86 @@ fn sync_settings_cache(settings: Res<AudioSettings>) {
 }
 
 // ---------------------------------------------------------------------------
-// Music bed / long-lived sinks
+// Music bed
 // ---------------------------------------------------------------------------
 
-/// Start a looping music track on the Music channel. Exposed for the upcoming
-/// menu flow; the game itself currently uses short jingles at wave boundaries.
-#[allow(dead_code)]
-pub fn start_music(commands: &mut Commands, server: &AssetServer, track: &str) {
+/// Which looping track the music bed is on. Drives crossfades.
+#[derive(Resource, Clone, Copy, PartialEq, Debug, Default)]
+pub enum MusicTrack {
+    /// None started yet.
+    #[default]
+    None,
+    /// Calm/mysterious loop — menus, between-wave calm.
+    Menu,
+    /// Tense loop — active wave combat.
+    Battle,
+}
+
+/// Volume envelope of the current track (for crossfading).
+#[derive(Component)]
+pub struct MusicFade {
+    /// target linear volume; approached at `fade_speed` per second
+    pub target: f32,
+    /// current linear volume
+    pub current: f32,
+    /// volume units per second
+    pub fade_speed: f32,
+}
+
+/// Start (or switch) the looping music bed with a crossfade. Spawning a new
+/// track fades it in while `music_fade_out` fades the old one and despawns it.
+pub fn start_music(commands: &mut Commands, server: &AssetServer, track: MusicTrack) {
+    let file = match track {
+        MusicTrack::None => return,
+        MusicTrack::Menu => "music/menu_loop",
+        MusicTrack::Battle => "music/battle_loop",
+    };
     commands.spawn((
-        AudioPlayer::new(server.load(format!("sounds/{track}.ogg"))),
+        // WAV (PCM), not OGG: Vorbis decoding per-sample inside rodio's realtime
+        // callback caused audible stutter at startup. PCM = trivial memcpy.
+        AudioPlayer::new(server.load(format!("{file}.wav"))),
         PlaybackSettings::LOOP,
         MusicTag,
+        MusicFade {
+            target: 1.0,
+            current: 0.0,
+            fade_speed: 0.8,
+        },
     ));
+}
+
+/// Fade out and despawn every currently playing music entity.
+#[allow(dead_code)]
+pub fn music_fade_out(commands: &mut Commands, music: Query<(Entity, &MusicFade)>) {
+    for (e, fade) in music.iter() {
+        // will be despawned by the fade system once silent
+        commands.entity(e).insert(MusicFade {
+            target: 0.0,
+            current: fade.current,
+            fade_speed: 1.2,
+        });
+    }
+}
+
+/// Approach each track's target volume; despawn silent fading-out tracks.
+fn music_fade_tick(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut music: Query<(Entity, &mut AudioSink, &mut MusicFade)>,
+) {
+    for (e, mut sink, mut fade) in music.iter_mut() {
+        let delta = fade.target - fade.current;
+        let step = fade.fade_speed * time.delta_secs();
+        fade.current = if delta.abs() <= step {
+            fade.target
+        } else {
+            fade.current + step * delta.signum()
+        };
+        sink.set_volume(Volume::Linear(fade.current));
+        if fade.target == 0.0 && fade.current == 0.0 {
+            commands.entity(e).despawn();
+        }
+    }
 }
 
 /// Re-scale long-lived sinks when the user moves a fader. One-shots bake their
@@ -390,7 +459,23 @@ pub struct AudioPlugin;
 
 impl Plugin for AudioPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup_library)
-            .add_systems(Update, (sync_settings_cache, apply_channel_volumes));
+        // Rodio's spatial gain falls off as 1/distance² with *scaled* world
+        // units. At the default scale of 1.0, a tower 15 units from the camera
+        // plays at 1/225 volume — effectively silent, which is why gameplay
+        // SFX "didn't exist". Compress world space so typical camera→action
+        // distances (5–25 units) land near the 1.0 gain cap with a gentle roll.
+        app.insert_resource(bevy::audio::DefaultSpatialScale(
+            bevy::audio::SpatialScale::new(0.12),
+        ));
+        app.init_resource::<MusicTrack>()
+            .add_systems(Startup, setup_library)
+            .add_systems(
+                Update,
+                (
+                    sync_settings_cache,
+                    apply_channel_volumes,
+                    music_fade_tick,
+                ),
+            );
     }
 }

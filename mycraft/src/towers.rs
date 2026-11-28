@@ -1159,7 +1159,8 @@ impl Plugin for TowerPlugin {
                     badge_bob,
                     tower_shooting,
                     projectile_update,
-                ),
+                )
+                    .run_if(in_state(crate::menu::GameState::InGame)),
             );
     }
 }

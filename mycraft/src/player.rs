@@ -164,12 +164,13 @@ fn spawn_player(
 fn player_movement(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    gamepads: Query<&Gamepad>,
     rig: Res<CameraRig>,
     player: Single<(&mut Transform, &mut Player), With<Player>>,
 ) {
     let (mut tf, mut pl) = player.into_inner();
 
-    // horizontal input in camera space
+    // horizontal input in camera space: WASD or left stick
     let mut input = Vec2::ZERO;
     if keys.pressed(KeyCode::KeyW) {
         input += Vec2::Y;
@@ -183,15 +184,27 @@ fn player_movement(
     if keys.pressed(KeyCode::KeyD) {
         input += Vec2::X;
     }
+    // gamepad left stick (deadzone applied so resting sticks don't drift)
+    for pad in gamepads.iter() {
+        if let Some(x) = pad.get(GamepadAxis::LeftStickX) {
+            input.x += deadzone(x);
+        }
+        if let Some(y) = pad.get(GamepadAxis::LeftStickY) {
+            input.y += deadzone(y);
+        }
+    }
 
     if input != Vec2::ZERO {
-        input = input.normalize();
+        // keyboard input is digital (normalize to full speed); analog stick
+        // input keeps its magnitude so slight tilts = walking slowly
+        let mag = input.length().min(1.0);
+        input = input / input.length() * mag;
         // camera-relative: forward = where the camera looks (flattened)
         let fwd = Vec2::new(-rig.yaw.sin(), -rig.yaw.cos());
         let right = Vec2::new(rig.yaw.cos(), -rig.yaw.sin());
         let dir = (fwd * input.y + right * input.x).normalize();
-        tf.translation.x += dir.x * MOVE_SPEED * time.delta_secs();
-        tf.translation.z += dir.y * MOVE_SPEED * time.delta_secs();
+        tf.translation.x += dir.x * MOVE_SPEED * mag * time.delta_secs();
+        tf.translation.z += dir.y * MOVE_SPEED * mag * time.delta_secs();
         // face movement direction
         let angle = dir.y.atan2(dir.x);
         tf.rotation = Quat::from_rotation_y(-angle + std::f32::consts::FRAC_PI_2);
@@ -318,6 +331,10 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FootstepTimer>()
             .add_systems(Startup, spawn_player)
-            .add_systems(Update, (player_movement, player_limb_animation, player_footsteps));
+            .add_systems(
+                Update,
+                (player_movement, player_limb_animation, player_footsteps)
+                    .run_if(in_state(crate::menu::GameState::InGame)),
+            );
     }
 }

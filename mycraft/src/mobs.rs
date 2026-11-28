@@ -543,7 +543,16 @@ impl Plugin for MobPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (mob_movement, limb_animation, enderman_teleport, burn_damage, mob_death, health_bars, fuse_strobe),
+            (
+                mob_movement,
+                limb_animation,
+                enderman_teleport,
+                burn_damage,
+                mob_death,
+                health_bars,
+                fuse_strobe,
+            )
+                .run_if(in_state(crate::menu::GameState::InGame)),
         );
     }
 }

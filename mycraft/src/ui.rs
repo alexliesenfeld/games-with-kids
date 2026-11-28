@@ -7,8 +7,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 
 const PANEL: Color = Color::srgba(0.05, 0.08, 0.14, 0.75);
-const TEXT: Color = Color::srgb(0.92, 0.95, 1.0);
-const ACCENT: Color = Color::srgb(0.45, 0.95, 0.65);
+pub(crate) const TEXT: Color = Color::srgb(0.92, 0.95, 1.0);
+pub(crate) const ACCENT: Color = Color::srgb(0.45, 0.95, 0.65);
+pub(crate) const TEXT_DIM: Color = Color::srgb(0.65, 0.72, 0.8);
 
 #[derive(Component, Clone, Copy, PartialEq)]
 enum HudText {
@@ -37,6 +38,10 @@ struct SellButton;
 #[derive(Component)]
 struct MinimapBase;
 
+/// Gameplay HUD root node — hidden while the main menu is showing.
+#[derive(Component)]
+struct HudVisible;
+
 // ---------- settings screen ----------
 
 /// Root node of the settings overlay; `SettingsOpen` resource toggles it.
@@ -53,6 +58,8 @@ struct SettingsButton(#[allow(dead_code)] SettingsAction);
 enum SettingsAction {
     SensitivityDown,
     SensitivityUp,
+    ZoomDown,
+    ZoomUp,
     InvertY,
     Ssao,
     Shadows,
@@ -114,16 +121,21 @@ fn apply_graphics_settings(
 /// Custom pixel-art crosshair cursor, replacing the OS arrow. Also hides the
 /// cursor while the camera is orbiting (right-drag), where a pointer makes no
 /// sense — restoring it on release.
+///
+/// Note: `CursorIcon` is *not* a required component on the window entity
+/// (only `CursorOptions` is), so the icon must be inserted by hand — the
+/// joined query alone never matched and both features silently no-op'd.
 fn update_cursor(
     mut windows: Query<
-        (&mut bevy::window::CursorOptions, &mut bevy::window::CursorIcon),
+        (Entity, &mut bevy::window::CursorOptions, Option<&mut bevy::window::CursorIcon>),
         With<bevy::window::PrimaryWindow>,
     >,
     mouse: Res<ButtonInput<MouseButton>>,
     textures: Option<Res<Textures>>,
     mut set_icon: Local<bool>,
+    mut commands: Commands,
 ) {
-    let Ok((mut cursor, mut icon)) = windows.single_mut() else {
+    let Ok((entity, mut cursor, icon)) = windows.single_mut() else {
         return;
     };
     // hide the OS pointer while orbiting; bring it back for UI interaction
@@ -132,13 +144,19 @@ fn update_cursor(
     // install the crosshair once textures exist
     if let Some(tex) = textures.as_ref() {
         if !*set_icon {
-            *icon = bevy::window::CursorIcon::Custom(bevy::window::CustomCursor::Image(
+            let custom = bevy::window::CursorIcon::Custom(bevy::window::CustomCursor::Image(
                 bevy::window::CustomCursorImage {
                     handle: tex.cursor_icon.clone(),
                     hotspot: (8, 8), // 16x16 art, centered tip
                     ..default()
                 },
             ));
+            match icon {
+                Some(mut icon) => *icon = custom,
+                None => {
+                    commands.entity(entity).insert(custom);
+                }
+            }
             *set_icon = true;
         }
     }
@@ -189,6 +207,7 @@ fn setup_minimap(
 fn update_minimap(
     minimap: Res<MinimapImage>,
     mut images: ResMut<Assets<Image>>,
+    bp: Res<crate::world::MapBlueprint>,
     roads: Query<&Transform, With<Base>>,
     mobs: Query<(&Transform, &Mob)>,
     towers: Query<&Transform, (With<Tower>, Without<Base>)>,
@@ -213,8 +232,8 @@ fn update_minimap(
             px(data, i as i32, j as i32, [46, 96, 46, 255]);
         }
     }
-    // roads
-    for lane in crate::world::LANES.iter() {
+    // roads (lane centerlines)
+    for lane in bp.lanes.iter() {
         let mut tiles = std::collections::HashSet::new();
         for w in lane.windows(2) {
             let (a, b) = (w[0], w[1]);
@@ -230,7 +249,7 @@ fn update_minimap(
         }
     }
     // ponds
-    for (ci, cj) in [(33i32, 8i32), (16, 36)] {
+    for (ci, cj) in bp.ponds.iter().copied() {
         for di in -3..=3 {
             for dj in -3..=3 {
                 if di * di + dj * dj <= 5 {
@@ -275,7 +294,7 @@ fn update_minimap(
     px(data, i + 1, j + 1, [255, 255, 255, 255]);
 }
 
-fn text_node(txt: String, size: f32, color: Color) -> impl Bundle {
+pub(crate) fn text_node(txt: String, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(txt),
         TextFont {
@@ -301,6 +320,7 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
                 ..default()
             },
             BackgroundColor(PANEL),
+            HudVisible,
         ))
         .with_children(|p| {
             let tex = &*textures;
@@ -344,6 +364,7 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
                 ..default()
             },
             BackgroundColor(PANEL),
+            HudVisible,
         ))
         .with_children(|p| {
             p.spawn((text_node(String::new(), 17.0, TEXT), HudText::Announce));
@@ -361,6 +382,7 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
                 column_gap: Val::Px(10.0),
                 ..default()
             },
+            HudVisible,
         ))
         .with_children(|bar| {
             for kind in TowerKind::all() {
@@ -417,6 +439,7 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
                 ..default()
             },
             BackgroundColor(PANEL),
+            HudVisible,
         ))
         .with_children(|p| {
             for line in [
@@ -445,6 +468,7 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
             BackgroundColor(PANEL),
             Visibility::Hidden,
             TowerPanel,
+            HudVisible,
         ))
         .with_children(|p| {
             p.spawn((text_node(String::new(), 16.0, TEXT), PanelNameText));
@@ -509,6 +533,7 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
                 ..default()
             },
             BackgroundColor(PANEL),
+            HudVisible,
         ))
         .with_children(|p| {
             p.spawn((
@@ -634,6 +659,12 @@ fn apply_settings_action(
         SettingsAction::SensitivityDown => {
             settings.mouse_sensitivity = S::adjust_sensitivity(settings.mouse_sensitivity, -1)
         }
+        SettingsAction::ZoomUp => {
+            settings.zoom_sensitivity = S::adjust_sensitivity(settings.zoom_sensitivity, 1)
+        }
+        SettingsAction::ZoomDown => {
+            settings.zoom_sensitivity = S::adjust_sensitivity(settings.zoom_sensitivity, -1)
+        }
         SettingsAction::InvertY => settings.invert_y = !settings.invert_y,
         SettingsAction::Ssao => settings.ssao = !settings.ssao,
         SettingsAction::Shadows => settings.shadows = !settings.shadows,
@@ -650,6 +681,7 @@ fn apply_settings_action(
 fn dec_action(a: SettingsAction) -> SettingsAction {
     match a {
         SettingsAction::SensitivityUp => SettingsAction::SensitivityDown,
+        SettingsAction::ZoomUp => SettingsAction::ZoomDown,
         SettingsAction::MasterUp => SettingsAction::MasterDown,
         SettingsAction::MusicUp => SettingsAction::MusicDown,
         SettingsAction::SfxUp => SettingsAction::SfxDown,
@@ -660,6 +692,7 @@ fn dec_action(a: SettingsAction) -> SettingsAction {
 fn inc_action(a: SettingsAction) -> SettingsAction {
     match a {
         SettingsAction::SensitivityDown => SettingsAction::SensitivityUp,
+        SettingsAction::ZoomDown => SettingsAction::ZoomUp,
         SettingsAction::MasterDown => SettingsAction::MasterUp,
         SettingsAction::MusicDown => SettingsAction::MusicUp,
         SettingsAction::SfxDown => SettingsAction::SfxUp,
@@ -703,6 +736,7 @@ fn setup_settings_panel(mut commands: Commands) {
                     h.spawn(text_node("SETTINGS".to_string(), 26.0, ACCENT));
                 });
                 settings_row(card, SettingsAction::SensitivityUp, "Camera speed");
+                settings_row(card, SettingsAction::ZoomUp, "Zoom speed");
                 settings_row(card, SettingsAction::InvertY, "Invert look Y");
                 settings_row(card, SettingsAction::Ssao, "Ambient occlusion");
                 settings_row(card, SettingsAction::Shadows, "Shadows");
@@ -774,6 +808,9 @@ fn settings_panel_update(
         text.0 = match which.0 {
             SettingsAction::SensitivityUp | SettingsAction::SensitivityDown => {
                 format!("{:.0}%", settings.mouse_sensitivity * 100.0)
+            }
+            SettingsAction::ZoomUp | SettingsAction::ZoomDown => {
+                format!("{:.0}%", settings.zoom_sensitivity * 100.0)
             }
             SettingsAction::InvertY => bool_str(settings.invert_y),
             SettingsAction::Ssao => bool_str(settings.ssao),
@@ -903,6 +940,25 @@ fn vignette_decay(mut game: ResMut<Game>, time: Res<Time>) {
     }
 }
 
+/// Hide gameplay HUD while the main menu is up; restore it in-game.
+/// The game-over overlay additionally requires `game.game_over` (checked in
+/// its own update), so we only flip the root visibilities here.
+fn hud_visibility(
+    state: Res<State<crate::menu::GameState>>,
+    mut vis: Query<&mut Visibility, With<HudVisible>>,
+) {
+    let want = if matches!(state.get(), crate::menu::GameState::InGame) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut v in vis.iter_mut() {
+        if *v != want {
+            *v = want;
+        }
+    }
+}
+
 pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
@@ -924,6 +980,7 @@ impl Plugin for UiPlugin {
                     update_cursor,
                     sync_ui_blocked,
                     vignette_decay,
+                    hud_visibility,
                 ),
             );
     }

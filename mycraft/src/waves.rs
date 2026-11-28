@@ -1,6 +1,5 @@
 use crate::mobs::spawn_mob;
 use crate::resources::*;
-use crate::world;
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::*;
 use rand::seq::SliceRandom;
@@ -69,6 +68,7 @@ fn wave_system(
     mut game: ResMut<Game>,
     mut state: ResMut<WaveState>,
     mobs: Query<&Mob>,
+    waypoints: Res<Waypoints>,
 ) {
     if game.game_over {
         return;
@@ -95,8 +95,8 @@ fn wave_system(
             if state.spawn_timer.is_finished() {
                 if let Some(kind) = state.queue.pop() {
                     let lane = state.next_lane;
-                    state.next_lane = (state.next_lane + 1) % world::LANES.len();
-                    let wp = world::lanes()[lane][0];
+                    state.next_lane = (state.next_lane + 1) % waypoints.0.len();
+                    let wp = waypoints.0[lane][0];
                     spawn_mob(&mut commands, kind, lane, wp, &cube, &mut materials);
                     crate::audio::play_at(&mut commands, &lib.mob_spawn, wp, 0.5, 1.0);
                 }
@@ -157,6 +157,9 @@ pub struct WavePlugin;
 impl Plugin for WavePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WaveState>()
-            .add_systems(Update, (wave_system, game_over));
+            .add_systems(
+                Update,
+                (wave_system, game_over).run_if(in_state(crate::menu::GameState::InGame)),
+            );
     }
 }
