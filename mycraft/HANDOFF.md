@@ -144,11 +144,44 @@ cd ~/Code/games-with-kids/mycraft && cargo run --release
   (`UiBlocked` resource checked by build/upgrade/panel systems).
 - ✅ **DONE — custom cursor**: 16×16 emerald crosshair `CursorIcon::Custom`
   (generated in textures.rs), OS cursor hidden while right-drag orbiting.
-- ⏳ **Main menu → game flow** still open (settings doubles as pause for now).
-- ⏳ Water animation (shader or scrolling uv), creeper explosion screen-shake,
-  damage vignette — still open.
+### 3c. Feedback batch #2 (2026-11-28, owner playtest) — DONE & committed
+- ✅ **Audio stutter at startup** (owner heard heavy chopping): all OGG → PCM
+  WAV. Vorbis decoded per-sample inside rodio's realtime callback; PCM is a
+  memcpy. `cc465f2`.
+- ✅ **No SFX from towers/walking/placement** (owner report): root cause was
+  *spatial gain* — rodio attenuates 1/d² on scaled units, so a tower 15 units
+  from the camera played at ~1/225 volume. Fixed with
+  `DefaultSpatialScale(SpatialScale::new(0.12))` in AudioPlugin. `cc465f2`.
+- ✅ **Menu → game flow**: gameplay systems (mobs/towers/waves/player) gated
+  with `run_if(in_state(GameState::InGame))`; HUD roots carry `HudVisible`
+  and are hidden in the menu; map rebuilds on entering InGame. `cc465f2`.
+- ✅ **Choppy mouse look / way too sensitive**: input accumulates into
+  `target_yaw/target_pitch`; rendered values chase them (k≈14/s). Rad/px
+  halved (0.003/0.0026); default sensitivity 1.0 → 0.5. `c53d6e9`.
+- ✅ **Zoom too sensitive / not fluid**: same target pattern
+  (`target_dist`, eased); wheel step 0.14 → 0.07×zoom_sensitivity (default
+  0.6); new "Zoom speed" settings row. `c53d6e9`.
+- ✅ **Cursor visible during right-drag orbit**: `CursorIcon` is NOT a
+  required component on the window entity (only `CursorOptions` is) — the
+  old joined query never matched, so crosshair + hide-on-orbit silently
+  no-op'd. Icon now inserted via `commands` when missing. `c53d6e9`.
+- ✅ **Skybox gap** (grey band between world plane and sky): 1600² grass
+  slab at y=-0.55 under/beyond the island (fog blends it into horizon) +
+  softer below-horizon gradient in `sky.wgsl`. `c53d6e9`.
+- ✅ **Procedural maps** (owner: "shouldn't be the same map over and over"):
+  `MapBlueprint::generate(seed)` — base in a random corner, two distinct
+  spawn edges, 2–4-leg random-walk lanes (axis-aligned, so `road_tiles`
+  rasterizes cleanly), ponds placed clear of roads, huts scattered near the
+  base, torches/minimap/waypoints all derive from the blueprint. Rebuild on
+  every PLAY via `MapPiece` despawn + `build_map`. Chose biased random walk
+  over WFC: guaranteed connectivity by construction, readable maps.
+  Seed+base logged each regen. `c53d6e9`.
 
----
+### 3d. Still queued (professional bar)
+- Better sky (clouds exist; consider horizon glow band matching fog).
+- Water shader upgrade (currently uv-scroll + bob).
+- More music tracks (75 MB bundle at /tmp/music-loop-bundle.zip, CC0).
+- Balance pass past wave 8; enderman teleport fairness (§4).
 
 ## 4. Known minor issues / polish backlog
 - Torch flames use flame texture ✅ but point-light shadows are off (perf).
