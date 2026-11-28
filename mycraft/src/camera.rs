@@ -20,34 +20,41 @@ fn camera_follow(
 ) {
     let player_pos = player.translation;
 
+    // smoothing rates: rendered yaw/pitch/dist chase their targets. A rate of
+    // ~14/s reaches ~63% of the input delta in one tick — fast enough to feel
+    // 1:1, slow enough to kill the steppy mouse sampling.
+    let k = (14.0 * time.delta_secs()).min(1.0);
+
     // ---- gamepad: right stick rotates, d-pad zooms ----
     for pad in gamepads.iter() {
         if let Some(x) = pad.get(GamepadAxis::RightStickX) {
-            rig.yaw -= deadzone(x) * 2.4 * settings.mouse_sensitivity * time.delta_secs();
+            rig.target_yaw -= deadzone(x) * 2.4 * settings.mouse_sensitivity * time.delta_secs();
         }
         if let Some(y) = pad.get(GamepadAxis::RightStickY) {
             let dy = deadzone(y) * 1.8 * settings.mouse_sensitivity
                 * if settings.invert_y { -1.0 } else { 1.0 };
-            rig.pitch = (rig.pitch + dy * time.delta_secs()).clamp(0.15, 1.35);
+            rig.target_pitch = (rig.target_pitch + dy * time.delta_secs()).clamp(0.15, 1.35);
         }
         if pad.just_pressed(GamepadButton::DPadUp) {
-            rig.dist = (rig.dist * 0.8).clamp(4.0, 30.0);
+            rig.target_dist = (rig.target_dist * 0.8).clamp(4.0, 30.0);
         }
         if pad.just_pressed(GamepadButton::DPadDown) {
-            rig.dist = (rig.dist * 1.25).clamp(4.0, 30.0);
+            rig.target_dist = (rig.target_dist * 1.25).clamp(4.0, 30.0);
         }
     }
 
-    // ---- rotate: right-mouse drag ----
+    // ---- rotate: right-mouse drag (deltas accumulate into the targets) ----
     if mouse.pressed(MouseButton::Right) {
         if let Some(cursor) = window.cursor_position() {
             LAST_POS.with(|lp| {
                 if let Some(prev) = lp.get() {
                     let d = cursor - prev;
                     let s = settings.mouse_sensitivity;
-                    rig.yaw -= d.x * 0.007 * s;
-                    rig.pitch = (rig.pitch
-                        + d.y * 0.006 * s * if settings.invert_y { -1.0 } else { 1.0 })
+                    // 0.003 rad/pixel ≈ half the old speed; the smoothing pass
+                    // below makes the reduced rate feel responsive again.
+                    rig.target_yaw -= d.x * 0.003 * s;
+                    rig.target_pitch = (rig.target_pitch
+                        + d.y * 0.0026 * s * if settings.invert_y { -1.0 } else { 1.0 })
                         .clamp(0.15, 1.35);
                 }
                 lp.set(Some(cursor));
@@ -57,15 +64,22 @@ fn camera_follow(
         LAST_POS.with(|lp| lp.set(None));
     }
 
-    // ---- zoom: mouse wheel ----
+    // ---- zoom: mouse wheel sets a target; `dist` eases toward it ----
     for ev in wheel.read() {
-        rig.dist = (rig.dist * (-ev.y * 0.14).exp()).clamp(4.0, 30.0);
+        rig.target_dist = (rig.target_dist
+            * (-ev.y * 0.07 * settings.zoom_sensitivity).exp())
+        .clamp(4.0, 30.0);
     }
 
     // ---- smoothly follow the player ----
     let target_focus = player_pos + Vec3::Y * 1.3;
     let follow = (8.0 * time.delta_secs()).min(1.0);
     rig.focus = rig.focus.lerp(target_focus, follow);
+
+    // ---- chase the look/zoom targets ----
+    rig.yaw += (rig.target_yaw - rig.yaw) * k;
+    rig.pitch += (rig.target_pitch - rig.pitch) * k;
+    rig.dist += (rig.target_dist - rig.dist) * k;
 
     if let Ok(mut tf) = cam.single_mut() {
         let dir = Vec3::new(

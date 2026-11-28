@@ -48,8 +48,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // ---- base gradient ----
     var col = mix(horizon_color.rgb, zenith_color.rgb, pow(clamp(dir.y, 0.0, 1.0), 0.55));
-    let below = clamp(-dir.y * 4.0, 0.0, 1.0);
-    col = mix(col, horizon_color.rgb * 0.35, below);
+    // below-horizon: stay near the horizon color at grazing angles (the giant
+    // ground slab hides most of this anyway; only a hair-thin band peeks past
+    // its edge) and only darken well below the horizon line.
+    let below = clamp(-dir.y * 2.0, 0.0, 1.0);
+    col = mix(col, horizon_color.rgb * 0.55, below * below);
 
     // ---- sun disc + glow ----
     let sd = max(dot(dir, normalize(sun_dir_day.xyz)), 0.0);

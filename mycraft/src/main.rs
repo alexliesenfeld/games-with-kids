@@ -1,6 +1,7 @@
 mod audio;
 mod camera;
 mod fx;
+mod menu;
 mod mobs;
 mod player;
 mod resources;
@@ -10,7 +11,6 @@ mod towers;
 mod ui;
 mod waves;
 mod world;
-
 use bevy::prelude::*;
 
 fn setup_camera_and_light(mut commands: Commands) {
@@ -66,9 +66,13 @@ fn screenshot_key(
     mut auto_done: Local<bool>,
 ) {
     let auto = std::env::var_os("MYCRAFT_SHOT_DIR").is_some();
+    // auto mode: three timed captures (menu, early game, later game)
     let due = auto && !*auto_done && time.elapsed_secs() > 6.0;
-    if keys.just_pressed(KeyCode::F12) || due {
-        *auto_done = true;
+    let due2 = auto && *auto_done && *n < 3 && time.elapsed_secs() > 14.0 + 6.0 * (*n - 1) as f32;
+    if keys.just_pressed(KeyCode::F12) || due || due2 {
+        if due {
+            *auto_done = true;
+        }
         let dir = std::env::var("MYCRAFT_SHOT_DIR").unwrap_or_else(|_| ".".into());
         let path = format!("{}/screenshot-{}.png", dir, *n);
         *n += 1;
@@ -113,7 +117,7 @@ fn main() {
             ..default()
         })
         .insert_resource(resources::Game::default())
-        .insert_resource(resources::Waypoints(world::lanes()))
+        .insert_resource(resources::Waypoints(Vec::new()))
         .add_systems(Update, screenshot_key)
         .add_systems(
             Startup,
@@ -121,12 +125,18 @@ fn main() {
                 textures::build_textures,
                 textures::build_block_mats,
                 setup_shared_meshes,
-                world::setup_terrain,
+                world::init_blueprint,
+                world::build_map,
                 sky::spawn_torches,
                 setup_camera_and_light,
                 ui::setup_ui,
             )
                 .chain(),
+        )
+        // a fresh procedural map every time a new game starts
+        .add_systems(
+            OnEnter(crate::menu::GameState::InGame),
+            (world::regen_blueprint, world::build_map, sky::spawn_torches).chain(),
         )
         .add_systems(Update, world::animate_water)
         .add_plugins((
@@ -139,6 +149,22 @@ fn main() {
             player::PlayerPlugin,
             sky::SkyPlugin,
             audio::AudioPlugin,
+            menu::MenuPlugin,
         ))
+        // automated visual checks: skip the menu and capture the generated map
+        .add_systems(Update, auto_play)
         .run();
+}
+
+/// When `MYCRAFT_AUTO_PLAY` is set, start the game automatically ~8s after
+/// boot (used by automated visual checks — the map rebuild happens on PLAY).
+fn auto_play(
+    time: Res<Time>,
+    mut next: ResMut<NextState<crate::menu::GameState>>,
+    mut done: Local<bool>,
+) {
+    if std::env::var_os("MYCRAFT_AUTO_PLAY").is_some() && !*done && time.elapsed_secs() > 8.0 {
+        *done = true;
+        next.set(crate::menu::GameState::InGame);
+    }
 }

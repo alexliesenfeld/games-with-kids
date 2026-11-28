@@ -207,8 +207,13 @@ struct Torch {
     flicker_phase: f32,
 }
 
-pub fn spawn_torches(mut commands: Commands, cube: Res<CubeMesh>, mats: Res<BlockMats>) {
-    let roads = world::road_tile_sets();
+pub fn spawn_torches(
+    mut commands: Commands,
+    cube: Res<CubeMesh>,
+    mats: Res<BlockMats>,
+    bp: Res<crate::world::MapBlueprint>,
+) {
+    let roads = &bp.roads;
     let mut rng = rand::rng();
 
     for (lane_idx, lane) in roads.iter().enumerate() {
@@ -238,6 +243,7 @@ pub fn spawn_torches(mut commands: Commands, cube: Res<CubeMesh>, mats: Res<Bloc
                     Torch {
                         flicker_phase: rng.random_range(0.0..std::f32::consts::TAU),
                     },
+                    crate::world::MapPiece,
                 ))
                 .with_children(|c| {
                     // flame block + point light (on at night)
@@ -261,7 +267,7 @@ pub fn spawn_torches(mut commands: Commands, cube: Res<CubeMesh>, mats: Res<Bloc
     }
 
     // torches around the base fortress
-    let b = world::tile_to_world(world::BASE_TILE.0, world::BASE_TILE.1);
+    let b = world::tile_to_world(bp.base.0, bp.base.1);
     for (dx, dz) in [(-1.5, -1.5), (1.5, -1.5), (-1.5, 1.5), (1.5, 1.5)] {
         commands
             .spawn((
@@ -272,6 +278,7 @@ pub fn spawn_torches(mut commands: Commands, cube: Res<CubeMesh>, mats: Res<Bloc
                 Torch {
                     flicker_phase: rng.random_range(0.0..std::f32::consts::TAU),
                 },
+                crate::world::MapPiece,
             ))
             .with_children(|c| {
                 c.spawn((

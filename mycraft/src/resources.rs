@@ -55,7 +55,10 @@ pub struct Game {
 #[derive(Resource, Clone)]
 pub struct Settings {
     /// Camera orbit speed multiplier (right-drag / right stick).
+    /// 1.0 was tuned way too hot for mouse deltas — 0.5 is the new default.
     pub mouse_sensitivity: f32,
+    /// Zoom wheel speed multiplier (1.0 = legacy, 0.6 = new gentler default).
+    pub zoom_sensitivity: f32,
     /// Flip vertical camera orbit.
     pub invert_y: bool,
     /// Screen-space ambient occlusion (contact shadows), toggled by removing
@@ -68,7 +71,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            mouse_sensitivity: 1.0,
+            mouse_sensitivity: 0.5,
+            zoom_sensitivity: 0.6,
             invert_y: false,
             ssao: true,
             shadows: true,
@@ -226,6 +230,9 @@ pub struct Projectile {
 }
 
 /// Camera control rig: orbits `focus` at `dist`, `yaw`/`pitch` in radians.
+/// `yaw`/`pitch`/`dist` are the *rendered* values; input drives the `target_*`
+/// twins and the rendered values chase them every frame (exponential smoothing)
+/// so mouse look and zoom feel fluid instead of steppy.
 /// Also carries screen-shake state, decayed in `camera_follow`.
 #[derive(Resource)]
 pub struct CameraRig {
@@ -233,6 +240,11 @@ pub struct CameraRig {
     pub dist: f32,
     pub yaw: f32,
     pub pitch: f32,
+    /// input-driven zoom target; `dist` approaches it smoothly
+    pub target_dist: f32,
+    /// input-driven look targets; `yaw`/`pitch` approach them smoothly
+    pub target_yaw: f32,
+    pub target_pitch: f32,
     /// remaining shake energy (0 = still); triggers random offsets
     pub shake: f32,
 }
@@ -251,6 +263,9 @@ impl Default for CameraRig {
             dist: 11.0,
             yaw: 0.8,
             pitch: 0.55,
+            target_dist: 11.0,
+            target_yaw: 0.8,
+            target_pitch: 0.55,
             shake: 0.0,
         }
     }
