@@ -79,8 +79,9 @@ cd ~/Code/games-with-kids/mycraft && cargo run --release
 | Minimap | ✅ live bottom-right |
 | Bigger map, better towers | ✅ 40×40, 2 lanes, 5 towers × 3 levels |
 | **Real (non-synth) audio** | ✅ **DONE 2026-11-28** — CC0 Kenney packs + spatial engine (§3) |
-| Main menu / pause / settings | ❌ not started |
-| Post-processing beyond bloom | ❌ not started (SSAO, DoF, tonemapping planned) |
+| Main menu / pause / settings | ✅ settings+pause screen (P / Select); full menu flow ⏳ |
+| Post-processing beyond bloom | ✅ TonyMcMapface tonemapping, FXAA, SSAO (togglable) |
+| Tower animations | ✅ recoil, muzzle flash, fuse strobe, level badges |
 
 ---
 
@@ -126,13 +127,26 @@ cd ~/Code/games-with-kids/mycraft && cargo run --release
   (b) license a CC0 loop pack (verify license), (c) commission. **Owner decides.**
 - ⏳ `AudioSettings` UI (sliders) comes with the settings screen below.
 
-### 3c. Also queued (owner: "improve it more", professional bar)
-- **Main menu → game → pause → game over flow** with mouse/gamepad navigation.
-- **Settings screen**: master/music/sfx volume sliders, sensitivity, invert Y.
-- **Rendering**: SSAO, TAA/FXAA, filmic tonemapping (Tonemapping resource on camera),
-  maybe DoF in menus. Bevy 0.18: `bevy::post_process::*`, camera `Tonemapping` component.
-- Water animation (shader or scrolling uv), creeper explosion screen-shake,
-  damage vignette.
+### 3c. Also queued (owner: "improve it more", professional bar) — partially done 2026-11-28
+- ✅ **DONE — tower animations**: head recoil kick on every shot
+  (`Recoil` component, `tower_recoil` spring-back), muzzle spark burst +
+  flash at the barrel per kind, creeper fuse **white emissive strobe**
+  (`fuse_strobe`, ramps 6→14 Hz as it nears the base) on top of the scale
+  pulse, golden **level badges** bobbing above upgraded towers
+  (`LevelBadge`, `badge_bob`).
+- ✅ **DONE — rendering**: camera now runs `Tonemapping::TonyMcMapface`
+  (filmic), `Msaa::Off` + `Fxaa`, `ScreenSpaceAmbientOcclusion` (default
+  quality) alongside existing Bloom. Graphics toggles live-apply via
+  `apply_graphics_settings` (SSAO insert/remove, `shadows_enabled` per light).
+- ✅ **DONE — settings screen** (P key / gamepad Select): camera speed
+  (0.2–2.5×), invert look Y, SSAO on/off, shadows on/off, master/music/sfx
+  volume — all applied live. While open it blocks gameplay input
+  (`UiBlocked` resource checked by build/upgrade/panel systems).
+- ✅ **DONE — custom cursor**: 16×16 emerald crosshair `CursorIcon::Custom`
+  (generated in textures.rs), OS cursor hidden while right-drag orbiting.
+- ⏳ **Main menu → game flow** still open (settings doubles as pause for now).
+- ⏳ Water animation (shader or scrolling uv), creeper explosion screen-shake,
+  damage vignette — still open.
 
 ---
 

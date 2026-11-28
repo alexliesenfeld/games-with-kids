@@ -4,11 +4,14 @@ use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
 use bevy::prelude::*;
 
 /// Third-person camera: orbits the player. Right-drag rotates, wheel zooms.
+/// Rotation speed and Y inversion come from the `Settings` resource
+/// (settings screen, P key).
 fn camera_follow(
     time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     gamepads: Query<&Gamepad>,
+    settings: Res<crate::resources::Settings>,
     window: Single<&Window>,
     mut rig: ResMut<CameraRig>,
     player: Single<&Transform, With<Player>>,
@@ -19,10 +22,12 @@ fn camera_follow(
     // ---- gamepad: right stick rotates, d-pad zooms ----
     for pad in gamepads.iter() {
         if let Some(x) = pad.get(GamepadAxis::RightStickX) {
-            rig.yaw -= deadzone(x) * 2.4 * time.delta_secs();
+            rig.yaw -= deadzone(x) * 2.4 * settings.mouse_sensitivity * time.delta_secs();
         }
         if let Some(y) = pad.get(GamepadAxis::RightStickY) {
-            rig.pitch = (rig.pitch + deadzone(y) * 1.8 * time.delta_secs()).clamp(0.15, 1.35);
+            let dy = deadzone(y) * 1.8 * settings.mouse_sensitivity
+                * if settings.invert_y { -1.0 } else { 1.0 };
+            rig.pitch = (rig.pitch + dy * time.delta_secs()).clamp(0.15, 1.35);
         }
         if pad.just_pressed(GamepadButton::DPadUp) {
             rig.dist = (rig.dist * 0.8).clamp(4.0, 30.0);
@@ -38,8 +43,11 @@ fn camera_follow(
             LAST_POS.with(|lp| {
                 if let Some(prev) = lp.get() {
                     let d = cursor - prev;
-                    rig.yaw -= d.x * 0.007;
-                    rig.pitch = (rig.pitch + d.y * 0.006).clamp(0.15, 1.35);
+                    let s = settings.mouse_sensitivity;
+                    rig.yaw -= d.x * 0.007 * s;
+                    rig.pitch = (rig.pitch
+                        + d.y * 0.006 * s * if settings.invert_y { -1.0 } else { 1.0 })
+                        .clamp(0.15, 1.35);
                 }
                 lp.set(Some(cursor));
             });

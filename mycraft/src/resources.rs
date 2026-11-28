@@ -47,6 +47,45 @@ pub struct Game {
     pub game_over: bool,
 }
 
+/// User settings, edited live by the settings screen (P key / Start button).
+/// Graphics toggles take effect immediately; audio faders are read by the
+/// audio module every frame.
+#[derive(Resource, Clone)]
+pub struct Settings {
+    /// Camera orbit speed multiplier (right-drag / right stick).
+    pub mouse_sensitivity: f32,
+    /// Flip vertical camera orbit.
+    pub invert_y: bool,
+    /// Screen-space ambient occlusion (contact shadows), toggled by removing
+    /// the camera component in `apply_graphics_settings`.
+    pub ssao: bool,
+    /// Sun/moon shadow rendering, toggled per light in `apply_graphics_settings`.
+    pub shadows: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mouse_sensitivity: 1.0,
+            invert_y: false,
+            ssao: true,
+            shadows: true,
+        }
+    }
+}
+
+impl Settings {
+    /// Step a volume-style slider by `dir` (+1/-1), clamped 0..1.
+    pub fn adjust(value: f32, dir: i32) -> f32 {
+        (value + dir as f32 * 0.1).clamp(0.0, 1.0)
+    }
+
+    /// Step sensitivity by 0.1, clamped 0.2..2.5.
+    pub fn adjust_sensitivity(value: f32, dir: i32) -> f32 {
+        (value + dir as f32 * 0.1).clamp(0.2, 2.5)
+    }
+}
+
 impl Default for Game {
     fn default() -> Self {
         Self {
@@ -107,6 +146,10 @@ pub struct Frozen(pub Timer);
 #[derive(Component)]
 pub struct LaneOffset(pub f32);
 
+/// Creeper body block — strobes white while its fuse is lit.
+#[derive(Component)]
+pub struct FuseBody;
+
 /// Per-mob random phase so walk cycles aren't synchronized.
 #[derive(Component)]
 pub struct WalkSeed(pub f32);
@@ -128,7 +171,21 @@ pub struct Limb {
 #[derive(Component)]
 pub struct TowerHead;
 
-/// A short-lived particle (poof, flash, spark).
+/// Recoil state for a tower head: kicks back on fire, springs forward.
+#[derive(Component)]
+pub struct Recoil {
+    /// 0 = rest, 1 = fully kicked back
+    pub kick: f32,
+}
+
+/// Floating star/medal above a tower: one per upgrade level beyond 1.
+#[derive(Component)]
+pub struct LevelBadge {
+    /// which level this badge marks (2 or 3)
+    pub level: u32,
+}
+
+/// Little green bar above a mob's head.
 #[derive(Component)]
 pub struct Particle {
     pub velocity: Vec3,

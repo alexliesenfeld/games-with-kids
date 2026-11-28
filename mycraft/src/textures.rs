@@ -394,6 +394,7 @@ pub struct Textures {
     pub heart_icon: Handle<Image>,
     pub flame_tex: Handle<Image>,
     pub water_tex: Handle<Image>,
+    pub cursor_icon: Handle<Image>,
 }
 
 // ---------- textured materials ----------
@@ -529,6 +530,52 @@ pub fn build_textures(
         heart_icon: icon(&mut images, heart_icon),
         flame_tex: mk(&mut images, flame_texture),
         water_tex: mk(&mut images, water_texture),
+        cursor_icon: {
+            // 16×16 crosshair: emerald ring + dot, black outline so it reads
+            // on any background. Hotspot is the exact center (8,8).
+            let mut p = Pixels::new(16);
+            let ring = [45u8, 220, 130, 255];
+            let dark = [10u8, 20, 14, 255];
+            let dot = [180u8, 255, 210, 255];
+            // circle (r=5 around center 8,8) with 1px black outline
+            for y in 0..16u32 {
+                for x in 0..16u32 {
+                    let dx = x as f32 - 7.5;
+                    let dy = y as f32 - 7.5;
+                    let d = (dx * dx + dy * dy).sqrt();
+                    if (4.2..=5.4).contains(&d) {
+                        p.set(x, y, dark);
+                    }
+                }
+            }
+            for y in 0..16u32 {
+                for x in 0..16u32 {
+                    let dx = x as f32 - 7.5;
+                    let dy = y as f32 - 7.5;
+                    let d = (dx * dx + dy * dy).sqrt();
+                    if d >= 4.4 && d <= 5.2 {
+                        p.set(x, y, ring);
+                    }
+                }
+            }
+            // crosshair ticks at 12/3/6/9 o'clock, extending outward
+            for (x, y) in [(7u32, 0), (8, 0), (7, 16), (8, 16), (0, 7), (0, 8), (16, 7), (16, 8)] {
+                let dx = x as f32 - 7.5;
+                let dy = y as f32 - 7.5;
+                if (dx * dx + dy * dy).sqrt() >= 6.0 {
+                    p.set(x, y, dark);
+                }
+            }
+            for (x, y) in [(7u32, 1), (8, 1), (7, 14), (8, 14), (1, 7), (1, 8), (14, 7), (14, 8)] {
+                p.set(x, y, ring);
+            }
+            // center dot
+            p.set(7, 7, dot);
+            p.set(8, 7, dot);
+            p.set(7, 8, dot);
+            p.set(8, 8, dot);
+            images.add(p.to_image())
+        },
     };
     commands.insert_resource(t);
 }

@@ -37,6 +37,113 @@ struct SellButton;
 #[derive(Component)]
 struct MinimapBase;
 
+// ---------- settings screen ----------
+
+/// Root node of the settings overlay; `SettingsOpen` resource toggles it.
+#[derive(Component)]
+struct SettingsPanel;
+
+/// A clickable row button in the settings screen. The action lives in the
+/// button's click observer (captured per button); this marker keeps the
+/// component tree queryable.
+#[derive(Component)]
+struct SettingsButton(#[allow(dead_code)] SettingsAction);
+
+#[derive(Clone, Copy, PartialEq)]
+enum SettingsAction {
+    SensitivityDown,
+    SensitivityUp,
+    InvertY,
+    Ssao,
+    Shadows,
+    MasterDown,
+    MasterUp,
+    MusicDown,
+    MusicUp,
+    SfxDown,
+    SfxUp,
+    Close,
+}
+
+/// Current value text for one settings row (sensitivity %, on/off, volume).
+#[derive(Component)]
+struct SettingsValue(SettingsAction);
+
+/// Whether the settings overlay is showing. Input is shared: gameplay keys are
+/// ignored while open.
+#[derive(Resource, Default, PartialEq)]
+struct SettingsOpen(bool);
+
+/// Public mirror of `SettingsOpen` for other modules — gameplay systems
+/// (tower building, upgrades) check this to ignore clicks under the overlay.
+#[derive(Resource, Default, Clone, Copy)]
+pub struct UiBlocked(pub bool);
+
+fn sync_ui_blocked(open: Res<SettingsOpen>, mut blocked: ResMut<UiBlocked>) {
+    if open.is_changed() {
+        blocked.0 = open.0;
+    }
+}
+
+/// Graphics toggles applied to the camera / lights when `Settings` changes.
+fn apply_graphics_settings(
+    settings: Res<crate::resources::Settings>,
+    mut commands: Commands,
+    camera: Query<Entity, With<Camera3d>>,
+    mut lights: Query<&mut DirectionalLight>,
+) {
+    if !settings.is_changed() {
+        return;
+    }
+    if let Ok(cam) = camera.single() {
+        if settings.ssao {
+            commands
+                .entity(cam)
+                .insert(bevy::pbr::ScreenSpaceAmbientOcclusion::default());
+        } else {
+            commands
+                .entity(cam)
+                .remove::<bevy::pbr::ScreenSpaceAmbientOcclusion>();
+        }
+    }
+    for mut light in lights.iter_mut() {
+        light.shadows_enabled = settings.shadows;
+    }
+}
+
+/// Custom pixel-art crosshair cursor, replacing the OS arrow. Also hides the
+/// cursor while the camera is orbiting (right-drag), where a pointer makes no
+/// sense — restoring it on release.
+fn update_cursor(
+    mut windows: Query<
+        (&mut bevy::window::CursorOptions, &mut bevy::window::CursorIcon),
+        With<bevy::window::PrimaryWindow>,
+    >,
+    mouse: Res<ButtonInput<MouseButton>>,
+    textures: Option<Res<Textures>>,
+    mut set_icon: Local<bool>,
+) {
+    let Ok((mut cursor, mut icon)) = windows.single_mut() else {
+        return;
+    };
+    // hide the OS pointer while orbiting; bring it back for UI interaction
+    cursor.visible = !mouse.pressed(MouseButton::Right);
+
+    // install the crosshair once textures exist
+    if let Some(tex) = textures.as_ref() {
+        if !*set_icon {
+            *icon = bevy::window::CursorIcon::Custom(bevy::window::CustomCursor::Image(
+                bevy::window::CustomCursorImage {
+                    handle: tex.cursor_icon.clone(),
+                    hotspot: (8, 8), // 16x16 art, centered tip
+                    ..default()
+                },
+            ));
+            *set_icon = true;
+        }
+    }
+}
+
 fn icon_node(tex: &Handle<Image>, px: f32) -> impl Bundle {
     (
         ImageNode::new(tex.clone()),
@@ -317,7 +424,7 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
                 "Right-drag look · Scroll zoom",
                 "1-5 pick tower · Click to build",
                 "Right-click a tower to upgrade",
-                "Esc deselect",
+                "P settings · Esc deselect",
             ] {
                 p.spawn(text_node(line.to_string(), 12.0, TEXT));
             }
@@ -440,6 +547,239 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
             ));
             p.spawn(text_node("Press R to try again".to_string(), 20.0, TEXT));
         });
+
+    setup_settings_panel(commands);
+}
+
+/// One settings row: `[–] label value [+]`. The label button carries the row's
+/// identity; `+`/`–` carry the concrete increment/decrement actions.
+fn settings_row(parent: &mut ChildSpawnerCommands, action: SettingsAction, label: &str) {
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(10.0),
+            ..default()
+        })
+        .with_children(|row| {
+            for (a, glyph, w) in [
+                (dec_action(action), "–", 0.0),
+                (action, label, 170.0),
+                (inc_action(action), "+", 0.0),
+            ] {
+                let is_label = a == action;
+                let mut btn = row.spawn((
+                    Button,
+                    Node {
+                        padding: UiRect::axes(Val::Px(if is_label { 8.0 } else { 12.0 }), Val::Px(4.0)),
+                        min_width: Val::Px(w),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.15, 0.2, 0.32, 0.95)),
+                    SettingsButton(a),
+                ));
+                btn.with_children(|b| {
+                    b.spawn(text_node(
+                        glyph.to_string(),
+                        if is_label { 14.0 } else { 18.0 },
+                        if is_label { TEXT } else { ACCENT },
+                    ));
+                });
+                // each button observes clicks with its own action value
+                btn.observe(
+                    move |_: On<Pointer<Click>>,
+                          mut settings: ResMut<crate::resources::Settings>,
+                          mut audio: ResMut<crate::audio::AudioSettings>,
+                          mut open: ResMut<SettingsOpen>,
+                          mut commands: Commands,
+                          lib: Res<crate::audio::SoundLibrary>| {
+                        apply_settings_action(&mut settings, &mut audio, &mut open, a);
+                        crate::audio::play(&mut commands, &lib.ui_click, 0.5, 1.0);
+                    },
+                );
+            }
+            // live value readout
+            row.spawn((text_node(String::new(), 14.0, ACCENT), SettingsValue(action)));
+        });
+}
+
+/// Mutate resources for one settings action. Shared by buttons and the
+/// gamepad settings navigation.
+fn apply_settings_action(
+    settings: &mut crate::resources::Settings,
+    audio: &mut crate::audio::AudioSettings,
+    open: &mut SettingsOpen,
+    action: SettingsAction,
+) {
+    use crate::resources::Settings as S;
+    match action {
+        SettingsAction::SensitivityUp => {
+            settings.mouse_sensitivity = S::adjust_sensitivity(settings.mouse_sensitivity, 1)
+        }
+        SettingsAction::SensitivityDown => {
+            settings.mouse_sensitivity = S::adjust_sensitivity(settings.mouse_sensitivity, -1)
+        }
+        SettingsAction::InvertY => settings.invert_y = !settings.invert_y,
+        SettingsAction::Ssao => settings.ssao = !settings.ssao,
+        SettingsAction::Shadows => settings.shadows = !settings.shadows,
+        SettingsAction::MasterUp => audio.master = S::adjust(audio.master, 1),
+        SettingsAction::MasterDown => audio.master = S::adjust(audio.master, -1),
+        SettingsAction::MusicUp => audio.music = S::adjust(audio.music, 1),
+        SettingsAction::MusicDown => audio.music = S::adjust(audio.music, -1),
+        SettingsAction::SfxUp => audio.sfx = S::adjust(audio.sfx, 1),
+        SettingsAction::SfxDown => audio.sfx = S::adjust(audio.sfx, -1),
+        SettingsAction::Close => open.0 = false,
+    }
+}
+
+fn dec_action(a: SettingsAction) -> SettingsAction {
+    match a {
+        SettingsAction::SensitivityUp => SettingsAction::SensitivityDown,
+        SettingsAction::MasterUp => SettingsAction::MasterDown,
+        SettingsAction::MusicUp => SettingsAction::MusicDown,
+        SettingsAction::SfxUp => SettingsAction::SfxDown,
+        other => other,
+    }
+}
+
+fn inc_action(a: SettingsAction) -> SettingsAction {
+    match a {
+        SettingsAction::SensitivityDown => SettingsAction::SensitivityUp,
+        SettingsAction::MasterDown => SettingsAction::MasterUp,
+        SettingsAction::MusicDown => SettingsAction::MusicUp,
+        SettingsAction::SfxDown => SettingsAction::SfxUp,
+        other => other,
+    }
+}
+
+/// Build the settings overlay (hidden by default). Toggled with P / Start.
+fn setup_settings_panel(mut commands: Commands) {
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.02, 0.04, 0.08, 0.72)),
+            Visibility::Hidden,
+            SettingsPanel,
+            // full-screen: blocks clicks to gameplay beneath it
+            Pickable::default(),
+        ))
+        .with_children(|p| {
+            p.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(24.0)),
+                border_radius: BorderRadius::all(Val::Px(14.0)),
+                ..default()
+            })
+            .with_children(|card| {
+                card.spawn(Node {
+                    margin: UiRect::bottom(Val::Px(10.0)),
+                    ..default()
+                })
+                .with_children(|h| {
+                    h.spawn(text_node("SETTINGS".to_string(), 26.0, ACCENT));
+                });
+                settings_row(card, SettingsAction::SensitivityUp, "Camera speed");
+                settings_row(card, SettingsAction::InvertY, "Invert look Y");
+                settings_row(card, SettingsAction::Ssao, "Ambient occlusion");
+                settings_row(card, SettingsAction::Shadows, "Shadows");
+                settings_row(card, SettingsAction::MasterUp, "Master volume");
+                settings_row(card, SettingsAction::MusicUp, "Music volume");
+                settings_row(card, SettingsAction::SfxUp, "SFX volume");
+                card.spawn(Node {
+                    margin: UiRect::top(Val::Px(14.0)),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                })
+                .with_children(|foot| {
+                    foot.spawn((
+                        Button,
+                        Node {
+                            padding: UiRect::axes(Val::Px(22.0), Val::Px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.2, 0.5, 0.35, 0.95)),
+                        SettingsButton(SettingsAction::Close),
+                    ))
+                    .with_children(|b| {
+                        b.spawn(text_node("Resume  [P]".to_string(), 15.0, TEXT));
+                    })
+                    .observe(
+                        |_: On<Pointer<Click>>, mut open: ResMut<SettingsOpen>,
+                         mut commands: Commands, lib: Res<crate::audio::SoundLibrary>| {
+                            open.0 = false;
+                            crate::audio::play(&mut commands, &lib.ui_confirm, 0.6, 1.0);
+                        },
+                    );
+                });
+            });
+        });
+}
+
+/// Toggle settings with P (keyboard) / Start (gamepad). While open, gameplay
+/// building input is suppressed in towers.rs via the same resource.
+fn settings_toggle(
+    keys: Res<ButtonInput<KeyCode>>,
+    gamepads: Query<&Gamepad>,
+    mut open: ResMut<SettingsOpen>,
+) {
+    let pad_toggle = gamepads
+        .iter()
+        .any(|pad| pad.just_pressed(GamepadButton::Select));
+    if keys.just_pressed(KeyCode::KeyP) || pad_toggle {
+        open.0 = !open.0;
+    }
+}
+
+/// Show/hide the panel and refresh every row's value text.
+fn settings_panel_update(
+    open: Res<SettingsOpen>,
+    settings: Res<crate::resources::Settings>,
+    audio: Res<crate::audio::AudioSettings>,
+    mut panel: Single<&mut Visibility, (With<SettingsPanel>, Without<GameOverPanel>)>,
+    mut values: Query<(&SettingsValue, &mut Text)>,
+) {
+    **panel = if open.0 {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    if !open.0 {
+        return;
+    }
+    for (which, mut text) in values.iter_mut() {
+        text.0 = match which.0 {
+            SettingsAction::SensitivityUp | SettingsAction::SensitivityDown => {
+                format!("{:.0}%", settings.mouse_sensitivity * 100.0)
+            }
+            SettingsAction::InvertY => bool_str(settings.invert_y),
+            SettingsAction::Ssao => bool_str(settings.ssao),
+            SettingsAction::Shadows => bool_str(settings.shadows),
+            SettingsAction::MasterUp | SettingsAction::MasterDown => {
+                volume_str(audio.master)
+            }
+            SettingsAction::MusicUp | SettingsAction::MusicDown => volume_str(audio.music),
+            SettingsAction::SfxUp | SettingsAction::SfxDown => volume_str(audio.sfx),
+            SettingsAction::Close => String::new(),
+        };
+    }
+}
+
+fn bool_str(b: bool) -> String {
+    if b { "ON".into() } else { "OFF".into() }
+}
+
+fn volume_str(v: f32) -> String {
+    format!("{:.0}%", v * 100.0)
 }
 
 fn update_hud(
@@ -537,7 +877,23 @@ pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup_minimap)
-            .add_systems(Update, (update_hud, game_over_overlay, tower_panel_update, update_minimap));
+        app.init_resource::<SettingsOpen>()
+            .init_resource::<UiBlocked>()
+            .init_resource::<crate::resources::Settings>()
+            .add_systems(Startup, setup_minimap)
+            .add_systems(
+                Update,
+                (
+                    update_hud,
+                    game_over_overlay,
+                    tower_panel_update,
+                    update_minimap,
+                    settings_toggle,
+                    settings_panel_update,
+                    apply_graphics_settings,
+                    update_cursor,
+                    sync_ui_blocked,
+                ),
+            );
     }
 }

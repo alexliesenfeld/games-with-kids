@@ -150,8 +150,7 @@ fn spawn_tower(
 
     commands
         .spawn((Transform::from_xyz(p.x, 0.0, p.y), Visibility::default()))
-        .with_children(|c| {
-            // cobblestone pillar base (two steps)
+        .with_children(|c| {            // cobblestone pillar base (two steps)
             c.spawn((
                 Mesh3d(cube.0.clone()),
                 MeshMaterial3d(mats.cobble.clone()),
@@ -163,7 +162,12 @@ fn spawn_tower(
                 Transform::from_xyz(0.0, 0.45, 0.0).with_scale(Vec3::new(0.65, 0.3, 0.65)),
             ));
             // aiming head on a pivot so it can rotate toward targets
-            c.spawn((Transform::from_xyz(0.0, 0.95, 0.0), Visibility::default(), TowerHead))
+            c.spawn((
+                Transform::from_xyz(0.0, 0.95, 0.0),
+                Visibility::default(),
+                TowerHead,
+                Recoil { kick: 0.0 },
+            ))
                 .with_children(|h| {
                     let hm: Handle<StandardMaterial> = match kind {
                         TowerKind::Archer => mats.planks.clone(),
@@ -209,8 +213,12 @@ fn upgrade_tower_simple(
     mut game: ResMut<Game>,
     mut towers: Query<(Entity, &Transform, &mut Tower)>,
     lib: Res<crate::audio::SoundLibrary>,
+    ui_blocked: Res<crate::ui::UiBlocked>,
 ) {
     if !mouse.just_pressed(MouseButton::Right) || game.game_over {
+        return;
+    }
+    if ui_blocked.0 {
         return;
     }
     let Some(cursor) = window.cursor_position() else {
@@ -316,6 +324,26 @@ fn try_upgrade(
         2.5,
         0.2,
     );
+    // golden badge floats above the tower: one star per level beyond 1
+    let badge_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.82, 0.2),
+        emissive: LinearRgba::rgb(1.0, 0.82, 0.2) * 2.0,
+        ..default()
+    });
+    let badge_level = tower.level;
+    commands.spawn((
+        Transform::from_xyz(tower_pos.x, 0.0, tower_pos.z),
+        Visibility::default(),
+    ))
+    .with_children(|p| {
+        p.spawn((
+            Mesh3d(cube.0.clone()),
+            MeshMaterial3d(badge_mat),
+            Transform::from_xyz(0.0, 1.75 + 0.16 * badge_level as f32, 0.0)
+                .with_scale(Vec3::splat(0.14 + 0.05 * (badge_level - 2) as f32)),
+            LevelBadge { level: badge_level },
+        ));
+    });
     true
 }
 
@@ -330,7 +358,12 @@ fn tower_panel_actions(
     mut action: ResMut<PanelAction>,
     mut towers: Query<(Entity, &Transform, &mut Tower)>,
     lib: Res<crate::audio::SoundLibrary>,
+    ui_blocked: Res<crate::ui::UiBlocked>,
 ) {
+    // settings overlay open: it owns the keyboard
+    if ui_blocked.0 {
+        return;
+    }
     // close on Esc
     if keys.just_pressed(KeyCode::Escape) {
         selected_entity.0 = None;
@@ -662,7 +695,12 @@ fn place_towers(
     towers: Query<(Entity, &Transform, &Tower)>,
     interactions: Query<&Interaction, With<Button>>,
     lib: Res<crate::audio::SoundLibrary>,
+    ui_blocked: Res<crate::ui::UiBlocked>,
 ) {
+    // settings overlay open: it owns the keyboard & mouse
+    if ui_blocked.0 {
+        return;
+    }
     for (code, kind) in [
         (KeyCode::Digit1, TowerKind::Archer),
         (KeyCode::Digit2, TowerKind::SnowGolem),
@@ -680,6 +718,10 @@ fn place_towers(
     }
 
     if game.game_over || selected.0.is_none() || !mouse.just_pressed(MouseButton::Left) {
+        return;
+    }
+    // settings overlay open: clicks belong to the UI
+    if ui_blocked.0 {
         return;
     }
     if interactions.iter().any(|i| *i != Interaction::None) {
@@ -782,6 +824,7 @@ fn tower_shooting(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut towers: Query<(&GlobalTransform, &Children, &mut Tower)>,
     heads: Query<&GlobalTransform, With<TowerHead>>,
+    mut recoil_heads: Query<&mut Recoil, With<TowerHead>>,
     mut mobs: Query<(Entity, &mut Mob, &GlobalTransform), (With<Mob>, Without<Tower>)>,
     laser_mesh: Res<LaserMesh>,
     mut laser_mats: ResMut<Assets<LaserMaterial>>,
@@ -821,6 +864,7 @@ fn tower_shooting(
                         }
                         // frosty puff; randomized take so bursts don't stack identically
                         crate::audio::play_at(&mut commands, &lib.shield_hit, tp + Vec3::Y, 0.45, rand::rng().random_range(0.95..1.1));
+                        trigger_recoil(children, &mut recoil_heads);
                     }
                 }
             }
@@ -867,6 +911,7 @@ fn tower_shooting(
                 }
                 crate::audio::play_at(&mut commands, &lib.laser_heavy, origin, 0.6, 1.0);
                 crate::audio::play_at(&mut commands, &lib.laser_small, origin + Vec3::Y * 0.3, 0.4, 1.2);
+                trigger_recoil(children, &mut recoil_heads);
             }
             _ => {
                 tower.cooldown.tick(time.delta());
@@ -899,12 +944,28 @@ fn tower_shooting(
                     }
                 };
                 crate::fx::flash(&mut commands, start, Color::srgb(1.0, 0.9, 0.4), &cube, &mut materials);
+                // muzzle flash: bigger burst of sparks at the barrel
+                crate::fx::poof(
+                    &mut commands,
+                    start,
+                    match tower.kind {
+                        TowerKind::Blaze => Color::srgb(1.0, 0.6, 0.1),
+                        TowerKind::Cannon => Color::srgb(1.0, 0.8, 0.3),
+                        _ => Color::srgb(1.0, 0.9, 0.5),
+                    },
+                    &cube,
+                    &mut materials,
+                    3,
+                    1.4,
+                    0.1,
+                );
                 let (snd, spd) = match tower.kind {
                     TowerKind::Cannon => (&lib.cannon_fire, 1.0), // deep thump
                     TowerKind::Blaze => (&lib.laser_light, 0.85), // fire whoosh
                     _ => (&lib.arrow_hit, 0.8),                   // bow twang
                 };
                 crate::audio::play_at(&mut commands, snd, start, 0.5, spd);
+                trigger_recoil(children, &mut recoil_heads);
 
                 let arc = if tower.kind == TowerKind::Cannon { 2.5 } else { 0.0 };
                 let is_fire = tower.kind == TowerKind::Blaze;
@@ -1032,6 +1093,49 @@ fn projectile_update(
     }
 }
 
+/// Kick a tower's head back: sets its Recoil to full. Called on fire.
+fn trigger_recoil(
+    children: &Children,
+    recoil_heads: &mut Query<&mut Recoil, With<TowerHead>>,
+) {
+    for child in children.iter() {
+        if let Ok(mut recoil) = recoil_heads.get_mut(child) {
+            recoil.kick = 1.0;
+        }
+    }
+}
+
+/// Spring the tower heads back from recoil after firing.
+fn tower_recoil(
+    time: Res<Time>,
+    towers: Query<(&Tower, &Children)>,
+    mut heads: Query<(&mut Transform, &mut Recoil), With<TowerHead>>,
+) {
+    for (_tower, children) in towers.iter() {
+        for child in children.iter() {
+            if let Ok((mut tf, mut recoil)) = heads.get_mut(child) {
+                if recoil.kick > 0.0 {
+                    // exponential recovery: fast at first, smooth landing
+                    recoil.kick = (recoil.kick - 6.0 * time.delta_secs()).max(0.0);
+                }
+                // kick shoves the head back along its facing (-Z local) and dips it
+                tf.translation.z = -recoil.kick * 0.18;
+                tf.translation.y = 0.95 - recoil.kick * 0.06;
+            }
+        }
+    }
+}
+
+/// Bob the golden level badges gently so upgrades read as alive.
+fn badge_bob(time: Res<Time>, mut badges: Query<(&LevelBadge, &mut Transform)>) {
+    let t = time.elapsed_secs();
+    for (badge, mut tf) in badges.iter_mut() {
+        // per-level phase offset so multiple stars don't move in lockstep
+        let phase = t * 2.0 + badge.level as f32 * 1.3;
+        tf.translation.y = 1.75 + 0.16 * badge.level as f32 + (phase.sin()) * 0.04;
+    }
+}
+
 pub struct TowerPlugin;
 
 impl Plugin for TowerPlugin {
@@ -1051,6 +1155,8 @@ impl Plugin for TowerPlugin {
                     tower_panel_actions,
                     laser_fade,
                     tower_aim,
+                    tower_recoil,
+                    badge_bob,
                     tower_shooting,
                     projectile_update,
                 ),

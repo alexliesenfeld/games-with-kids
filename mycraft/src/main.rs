@@ -16,6 +16,13 @@ use bevy::prelude::*;
 fn setup_camera_and_light(mut commands: Commands) {
     // the CameraRig resource (from CameraPlugin) drives this camera every frame;
     // the sun/moon light comes from SkyPlugin
+    //
+    // Modern post stack (HANDOFF §3c):
+    // - Bloom (auto-enables Hdr) for lasers/lava/sun glow
+    // - Tonemapping::TonyMcMapface — filmic curve; keeps bloom highlights
+    //   desaturating to white instead of clipping
+    // - Msaa::Off + Fxaa — SSAO requires MSAA off; FXAA covers edge smoothing
+    // - ScreenSpaceAmbientOcclusion — contact shadows where cubes meet ground
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(0.0, 21.0, 25.0),
@@ -23,6 +30,10 @@ fn setup_camera_and_light(mut commands: Commands) {
             intensity: 0.25,
             ..default()
         },
+        bevy::core_pipeline::tonemapping::Tonemapping::TonyMcMapface,
+        Msaa::Off,
+        bevy::anti_alias::fxaa::Fxaa::default(),
+        bevy::pbr::ScreenSpaceAmbientOcclusion::default(),
         // spatial audio: sounds played via audio::play_at pan/attenuate
         // relative to this listener (ears ~40 cm apart)
         bevy::audio::SpatialListener::new(0.4),

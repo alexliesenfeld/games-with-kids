@@ -159,8 +159,19 @@ pub fn spawn_mob(
                         },
                     );
                 }
-                // body block
-                b.cube(&body_mat, Vec3::new(0.0, leg_h + body_h / 2.0, 0.0), Vec3::new(width * 1.15, body_h, width * 0.7));
+                // body block (creepers get a FuseBody twin instead, for strobing)
+                if kind != MobKind::Creeper {
+                    b.cube(&body_mat, Vec3::new(0.0, leg_h + body_h / 2.0, 0.0), Vec3::new(width * 1.15, body_h, width * 0.7));
+                }
+                if kind == MobKind::Creeper {
+                    b.commands.spawn((
+                        Mesh3d(cube.0.clone()),
+                        MeshMaterial3d(body_mat.clone()),
+                        Transform::from_xyz(0.0, leg_h + body_h / 2.0, 0.0)
+                            .with_scale(Vec3::new(width * 1.15, body_h, width * 0.7)),
+                        FuseBody,
+                    ));
+                }
 
                 // arms on shoulder pivots
                 if arms {
@@ -298,7 +309,7 @@ fn mob_movement(
         let flat_pos = Vec2::new(tf.translation.x, tf.translation.z);
         let dist = flat_target.distance(flat_pos);
 
-        // creeper fuse is lit: pulse bigger and bigger near the base
+        // creeper fuse is lit: swell + strobe white (the classic pre-boom look)
         if mob.kind == MobKind::Creeper && idx.0 >= lane_wp.len() - 2 {
             let pulse = 1.0 + (time.elapsed_secs() * 14.0).sin().abs() * 0.15;
             tf.scale = Vec3::splat(pulse);
@@ -445,6 +456,50 @@ fn health_bars(
     }
 }
 
+/// Creeper fuse strobe: bodies flash white, faster as the closest lit creeper
+/// nears the base. All creepers strobe in sync (global clock), which reads as
+/// a swarm alarm rather than flicker noise. Bodies share the creeper material,
+/// so we drive the single material instead of per-entity lookups.
+fn fuse_strobe(
+    time: Res<Time>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    creepers: Query<(&PathIdx, &LaneId), With<Mob>>,
+    waypoints: Res<Waypoints>,
+    bodies: Query<&MeshMaterial3d<StandardMaterial>, With<FuseBody>>,
+) {
+    // urgency = max over lit creepers of how close to the lane end (0..2)
+    let mut urgency = 0.0f32;
+    for (idx, lane) in creepers.iter() {
+        let lane_len = waypoints.0[lane.0 % waypoints.0.len()].len();
+        let last = lane_len.saturating_sub(1);
+        if idx.0 >= last.saturating_sub(1) {
+            urgency = urgency.max((idx.0 as f32 - (last - 1) as f32).max(0.0));
+        }
+    }
+    // rest state when no fuse is lit
+    let target = if urgency == 0.0 {
+        None
+    } else {
+        // strobe frequency ramps 6 -> 14 Hz with urgency
+        let freq = 6.0 + urgency * 4.0;
+        let strobe = ((time.elapsed_secs() * freq).sin() * 0.5 + 0.5).powi(2);
+        Some(strobe)
+    };
+    for mat_handle in bodies.iter() {
+        if let Some(mat) = materials.get_mut(&mat_handle.0) {
+            match target {
+                Some(strobe) => {
+                    let flash = strobe * 0.85;
+                    // creeper green is (0.1, 0.5, 0.2)-ish; blend toward white
+                    mat.emissive = LinearRgba::new(0.1, 0.5, 0.2, 1.0) * flash
+                        + LinearRgba::WHITE * flash * 0.8;
+                }
+                None => mat.emissive = LinearRgba::BLACK,
+            }
+        }
+    }
+}
+
 /// Blaze fireballs set mobs on fire: damage over time + flame particles.
 fn burn_damage(
     mut commands: Commands,
@@ -484,7 +539,7 @@ impl Plugin for MobPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (mob_movement, limb_animation, enderman_teleport, burn_damage, mob_death, health_bars),
+            (mob_movement, limb_animation, enderman_teleport, burn_damage, mob_death, health_bars, fuse_strobe),
         );
     }
 }
