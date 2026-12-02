@@ -1,6 +1,6 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{Image, ImageSampler};
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
 use bevy::prelude::*;
 use rand::RngExt;
 
@@ -50,7 +50,23 @@ impl Pixels {
     }
 
     pub fn to_image(self) -> Image {
+        self.to_image_flipped(false)
+    }
+
+    /// `flip_v` flips the image vertically — needed for face textures glued
+    /// onto the +Z face of a cube, where the V axis runs bottom-to-top.
+    pub fn to_image_flipped(mut self, flip_v: bool) -> Image {
         let s = self.size;
+        if flip_v {
+            let mut flipped = vec![0u8; self.data.len()];
+            for y in 0..s {
+                let src = ((s - 1 - y) * s * 4) as usize;
+                let dst = (y * s * 4) as usize;
+                flipped[dst..dst + (s * 4) as usize]
+                    .copy_from_slice(&self.data[src..src + (s * 4) as usize]);
+            }
+            self.data = flipped;
+        }
         let mut image = Image::new(
             Extent3d {
                 width: s,
@@ -325,6 +341,52 @@ fn flame_texture(p: &mut Pixels, size: u32) {
     }
 }
 
+fn stone_bricks(p: &mut Pixels, size: u32) {
+    p.noise_fill([110, 110, 114, 255], 10);
+    let d = [70u8, 70, 74, 255];
+    let q = size / 4;
+    for row in 0..4 {
+        p.fill_rect(0, row * q, size, 1, d);
+        let vx = if row % 2 == 0 { q * 2 } else { q };
+        p.fill_rect(vx, row * q, 1, q, d);
+        p.fill_rect((vx + q * 3) % size, row * q, 1, q, d);
+    }
+}
+
+fn flower_texture(p: &mut Pixels, petal: [u8; 4]) {
+    let s = p.size;
+    let mid = s / 2;
+    let center = [250u8, 220, 60, 255];
+    let stem = [40u8, 130, 45, 255];
+    // stem
+    p.fill_rect(mid - 1, mid + 2, 2, s - mid - 2, stem);
+    // petals: plus-shape around center-top
+    for (x, y) in [
+        (mid, mid - 2), (mid, mid + 1), (mid - 2, mid - 1), (mid + 2, mid - 1), (mid, mid - 1),
+    ] {
+        if x < s && y < s {
+            p.set(x, y, petal);
+        }
+    }
+    p.set(mid, mid - 1, center);
+}
+
+fn grass_tuft(p: &mut Pixels) {
+    let s = p.size;
+    let mut rng = rand::rng();
+    for blade in 0..5 {
+        let x = 2 + blade * 3 % (s - 4);
+        let h = s / 2 + rng.random_range(0..s / 3);
+        let c = if rng.random_bool(0.5) { [52u8, 130, 48, 255] } else { [38u8, 105, 36, 255] };
+        for y in (s - h)..s {
+            p.set(x, y, c);
+            if rng.random_bool(0.4) {
+                p.set(x + 1, y, c);
+            }
+        }
+    }
+}
+
 fn water_texture(p: &mut Pixels, size: u32) {
     let mut rng = rand::rng();
     for y in 0..size {
@@ -349,16 +411,37 @@ fn water_texture(p: &mut Pixels, size: u32) {
 }
 
 fn heart_icon(p: &mut Pixels) {
+    heart_shape(p, [220u8, 40, 40, 255], [255u8, 120, 120, 255]);
+}
+
+/// Chunky pixel heart in `fill`, with a `light` specular dot.
+fn heart_shape(p: &mut Pixels, fill: [u8; 4], light: [u8; 4]) {
     let s = p.size;
-    let red = [220u8, 40, 40, 255];
-    let light = [255u8, 120, 120, 255];
     let q = s / 4;
-    // two humps + V body, chunky pixel heart
-    p.fill_rect(q / 2, q, q * 3 / 2, q * 3 / 2, red);
-    p.fill_rect(q * 5 / 2, q, q * 3 / 2, q * 3 / 2, red);
-    p.fill_rect(q / 2, q * 5 / 2, q * 3, q, red);
-    p.fill_rect(q, q * 7 / 2, q * 2, q / 2, red);
+    p.fill_rect(q / 2, q, q * 3 / 2, q * 3 / 2, fill);
+    p.fill_rect(q * 5 / 2, q, q * 3 / 2, q * 3 / 2, fill);
+    p.fill_rect(q / 2, q * 5 / 2, q * 3, q, fill);
+    p.fill_rect(q, q * 7 / 2, q * 2, q / 2, fill);
     p.fill_rect(q * 3 / 2, q + q / 2, q / 2, q / 2, light);
+}
+
+/// Half heart: left half red, right half dark.
+fn heart_half(p: &mut Pixels) {
+    heart_shape(p, [220u8, 40, 40, 255], [255u8, 120, 120, 255]);
+    let s = p.size;
+    let dark = [70u8, 25, 30, 255];
+    for y in 0..s {
+        for x in (s / 2)..s {
+            if p.data[((y * s + x) * 4) as usize + 3] > 0 {
+                p.set(x, y, dark);
+            }
+        }
+    }
+}
+
+/// Empty heart: dark silhouette.
+fn heart_empty(p: &mut Pixels) {
+    heart_shape(p, [70u8, 25, 30, 255], [70u8, 25, 30, 255]);
 }
 
 // ---------- asset handles ----------
@@ -368,6 +451,8 @@ fn heart_icon(p: &mut Pixels) {
 pub struct Textures {
     // block textures
     pub grass_top: Handle<Image>,
+    pub grass_top_b: Handle<Image>,
+    pub grass_top_c: Handle<Image>,
     pub grass_side: Handle<Image>,
     pub dirt: Handle<Image>,
     pub gravel: Handle<Image>,
@@ -392,9 +477,17 @@ pub struct Textures {
     pub crystal_icon: Handle<Image>,
     pub flame_icon: Handle<Image>,
     pub heart_icon: Handle<Image>,
+    pub heart_half: Handle<Image>,
+    pub heart_empty: Handle<Image>,
     pub flame_tex: Handle<Image>,
     pub water_tex: Handle<Image>,
     pub cursor_icon: Handle<Image>,
+    // new world dressing
+    pub stone_bricks: Handle<Image>,
+    pub flower_red: Handle<Image>,
+    pub flower_yellow: Handle<Image>,
+    pub flower_blue: Handle<Image>,
+    pub grass_tuft: Handle<Image>,
 }
 
 // ---------- textured materials ----------
@@ -403,6 +496,8 @@ pub struct Textures {
 #[allow(dead_code)]
 pub struct BlockMats {
     pub grass: Handle<StandardMaterial>,
+    pub grass_b: Handle<StandardMaterial>,
+    pub grass_c: Handle<StandardMaterial>,
     pub grass_side: Handle<StandardMaterial>,
     pub dirt: Handle<StandardMaterial>,
     pub gravel: Handle<StandardMaterial>,
@@ -414,9 +509,11 @@ pub struct BlockMats {
     pub tnt: Handle<StandardMaterial>,
     pub snow: Handle<StandardMaterial>,
     pub flame: Handle<StandardMaterial>,
-    pub water: Handle<StandardMaterial>,
     pub sand: Handle<StandardMaterial>,
     pub door: Handle<StandardMaterial>,
+    pub stone_bricks: Handle<StandardMaterial>,
+    /// animated water surface (custom WGSL shader)
+    pub water: Handle<crate::textures::WaterMaterial>,
 }
 
 fn tex_mat(tex: &Handle<Image>) -> StandardMaterial {
@@ -426,13 +523,58 @@ fn tex_mat(tex: &Handle<Image>) -> StandardMaterial {
     }
 }
 
+/// Shared heart materials for mob HP hearts (full / half / empty).
+#[derive(Resource, Clone)]
+pub struct HeartMats {
+    pub full: Handle<StandardMaterial>,
+    pub half: Handle<StandardMaterial>,
+    pub empty: Handle<StandardMaterial>,
+}
+
+// ---------- animated water (custom WGSL shader) ----------
+
+/// Water surface material: scrolling pixel waves + fresnel depth tint +
+/// sun glint, all in `assets/shaders/water.wgsl`. `params.x` = time,
+/// `params.y` = day factor; `sun.xyz` = sun direction.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone, Component)]
+pub struct WaterMaterial {
+    #[uniform(0)]
+    pub params: Vec4,
+    #[uniform(1)]
+    pub sun: Vec4,
+    #[texture(2)]
+    #[sampler(3)]
+    pub tex: Handle<Image>,
+}
+
+impl Material for WaterMaterial {
+    fn fragment_shader() -> bevy::shader::ShaderRef {
+        "shaders/water.wgsl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
 pub fn build_block_mats(
     mut commands: Commands,
     textures: Res<Textures>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut water_materials: ResMut<Assets<WaterMaterial>>,
 ) {
     let m = BlockMats {
         grass: materials.add(tex_mat(&textures.grass_top)),
+        grass_b: materials.add(tex_mat(&textures.grass_top_b)),
+        grass_c: materials.add(tex_mat(&textures.grass_top_c)),
         grass_side: materials.add(tex_mat(&textures.grass_side)),
         dirt: materials.add(tex_mat(&textures.dirt)),
         gravel: materials.add(tex_mat(&textures.gravel)),
@@ -454,16 +596,33 @@ pub fn build_block_mats(
             base_color: Color::srgb(0.35, 0.22, 0.12),
             ..default()
         }),
-        water: materials.add(StandardMaterial {
-            base_color_texture: Some(textures.water_tex.clone()),
-            base_color: Color::srgba(0.5, 0.75, 1.0, 0.75),
-            alpha_mode: AlphaMode::Blend,
-            metallic: 0.4,
-            perceptual_roughness: 0.15,
-            ..default()
+        stone_bricks: materials.add(tex_mat(&textures.stone_bricks)),
+        water: water_materials.add(WaterMaterial {
+            params: Vec4::new(0.0, 1.0, 0.0, 0.0),
+            sun: Vec4::new(0.0, 1.0, 0.0, 0.0),
+            tex: textures.water_tex.clone(),
         }),
     };
     commands.insert_resource(m);
+    // mob HP hearts: cut out along the heart's alpha (the transparent
+    // corners used to render as a dark square), V-flipped for the cube's +Z
+    // face (they were upside down), and unlit so they read at night too
+    let heart = |tex: &Handle<Image>| StandardMaterial {
+        base_color_texture: Some(tex.clone()),
+        alpha_mode: AlphaMode::Mask(0.5),
+        unlit: true,
+        uv_transform: bevy::math::Affine2::from_scale_angle_translation(
+            Vec2::new(1.0, -1.0),
+            0.0,
+            Vec2::new(0.0, 1.0),
+        ),
+        ..default()
+    };
+    commands.insert_resource(HeartMats {
+        full: materials.add(heart(&textures.heart_icon)),
+        half: materials.add(heart(&textures.heart_half)),
+        empty: materials.add(heart(&textures.heart_empty)),
+    });
 }
 
 pub fn build_textures(
@@ -475,6 +634,12 @@ pub fn build_textures(
         f(&mut p, 16);
         images.add(p.to_image())
     }
+    // face textures go on the +Z cube face (V runs bottom-to-top) → flip them
+    fn mk_face(images: &mut Assets<Image>, f: fn(&mut Pixels, u32)) -> Handle<Image> {
+        let mut p = Pixels::new(16);
+        f(&mut p, 16);
+        images.add(p.to_image_flipped(true))
+    }
     fn icon(images: &mut Assets<Image>, f: fn(&mut Pixels)) -> Handle<Image> {
         let mut p = Pixels::new(16);
         f(&mut p);
@@ -483,6 +648,9 @@ pub fn build_textures(
 
     let t = Textures {
         grass_top: mk(&mut images, |p, _s| p.noise_fill([98, 160, 70, 255], 14)),
+        // grass variants for natural ground variation (assigned per tile)
+        grass_top_b: mk(&mut images, |p, _s| p.noise_fill([88, 152, 62, 255], 14)),
+        grass_top_c: mk(&mut images, |p, _s| p.noise_fill([106, 168, 74, 255], 12)),
         grass_side: {
             let mut p = Pixels::new(16);
             p.noise_fill([134, 96, 67, 255], 12);
@@ -518,18 +686,41 @@ pub fn build_textures(
         tnt: mk(&mut images, tnt_side),
         snow: mk(&mut images, |p, _s| p.noise_fill([238, 242, 248, 255], 6)),
         sand: mk(&mut images, |p, _s| p.noise_fill([219, 206, 160, 255], 8)),
-        creeper_face: mk(&mut images, creeper_face),
-        zombie_face: mk(&mut images, zombie_face),
-        skeleton_face: mk(&mut images, skeleton_face),
-        enderman_face: mk(&mut images, enderman_face),
+        creeper_face: mk_face(&mut images, creeper_face),
+        zombie_face: mk_face(&mut images, zombie_face),
+        skeleton_face: mk_face(&mut images, skeleton_face),
+        enderman_face: mk_face(&mut images, enderman_face),
         emerald_icon: icon(&mut images, emerald_icon),
         snowflake_icon: icon(&mut images, snowflake_icon),
         bow_icon: icon(&mut images, bow_icon),
         crystal_icon: icon(&mut images, crystal_icon),
         flame_icon: icon(&mut images, flame_icon),
         heart_icon: icon(&mut images, heart_icon),
+        heart_half: icon(&mut images, heart_half),
+        heart_empty: icon(&mut images, heart_empty),
         flame_tex: mk(&mut images, flame_texture),
         water_tex: mk(&mut images, water_texture),
+        stone_bricks: mk(&mut images, stone_bricks),
+        flower_red: {
+            let mut p = Pixels::new(16);
+            flower_texture(&mut p, [220u8, 50, 45, 255]);
+            images.add(p.to_image())
+        },
+        flower_yellow: {
+            let mut p = Pixels::new(16);
+            flower_texture(&mut p, [245u8, 215, 60, 255]);
+            images.add(p.to_image())
+        },
+        flower_blue: {
+            let mut p = Pixels::new(16);
+            flower_texture(&mut p, [80u8, 120, 235, 255]);
+            images.add(p.to_image())
+        },
+        grass_tuft: {
+            let mut p = Pixels::new(16);
+            grass_tuft(&mut p);
+            images.add(p.to_image())
+        },
         cursor_icon: {
             // 16×16 crosshair: emerald ring + dot, black outline so it reads
             // on any background. Hotspot is the exact center (8,8).

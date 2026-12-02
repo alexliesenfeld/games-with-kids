@@ -2,27 +2,47 @@
 
 A Minecraft-style tower defense game built with **Rust + Bevy** — you play as a
 little Steve character who runs around the map building towers to stop the
-monster waves.
+monster waves. Runs **natively on desktop and in the browser (WebAssembly)**.
 
 ## Run it
 
 ```sh
+# desktop
 cargo run --release
+
+# browser (WebAssembly — builds into dist/)
+trunk build --release
+python3 -m http.server 8377 --directory dist   # then open http://127.0.0.1:8377
 ```
+
+The browser build uses **WebGPU** where available and falls back to **WebGL2**
+(SSAO auto-disables there). Automated-check hooks work on both: env vars on
+desktop (`MYCRAFT_AUTO_PLAY=1 MYCRAFT_DEMO_TOWERS=1`, plus `MYCRAFT_SHOWCASE=1`
+for a lineup of every tower and mob, `MYCRAFT_STRESS=1` for an FPS benchmark —
+full list in HANDOFF.md §4o), URL params in the
+browser (`?play=1&demo=1`).
+
+> Note for this machine: native builds need
+> `COREAUDIO_SDK_PATH=$(xcrun --show-sdk-path)` and
+> `BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-apple-macosx14.0 -isysroot $SDK -F$SDK/System/Library/Frameworks"`
+> (see HANDOFF.md §4b).
 
 ## Controls
 
 | Input | Action |
 |---|---|
-| **WASD** | Run around as Steve |
+| **WASD** (Q/E = A/D) | Run around as Steve |
 | **Space** | Jump |
 | **Right-drag** | Rotate / tilt the camera |
 | **Scroll** | Zoom |
 | **1–5** | Select Archer / Snow Golem / TNT / Blaze / Ender Crystal |
 | **Left-click** | Build the selected tower on a nearby tile (green ghost = OK) |
-| **Right-click a tower** | Upgrade it (up to level 3: more damage, range, speed) |
+| **Left-click a tower** | Open its panel (upgrade / sell / repair) |
+| **Right-click a tower** | Start an upgrade (2.5 s cast — the tower can't shoot while upgrading) |
+| **R** | Repair a creeper-damaged tower (Steve must stand close, 25 emeralds) |
 | **Esc** | Deselect tower |
 | **R** | Restart after game over |
+| **P** | Pause & settings — **New game [N]** restarts the run at any time |
 
 ### 🎮 Controller
 
@@ -37,7 +57,8 @@ cargo run --release
 
 ### 🌙 Day & night
 
-The world has a full day/night cycle (4 minutes per day). At night the sun sets,
+The world has a full day/night cycle (about 5½ minutes: 4 minutes of daylight,
+1½ minutes of night). At night the sun sets,
 stars come out, and **torches along the roads flicker to life** with warm point
 lights and real-time shadows from the moon. The HUD clock shows the in-game time.
 All sky rendering (gradient, sun disc, moon, twinkling stars) is a custom WGSL
@@ -79,7 +100,7 @@ Press **R** after game over to restart.
 ## Code layout
 
 ```
-The world is a 40×40 map with **two gravel attack lanes** that converge on your base.
+The world is a 40×40 map with **one gravel attack road** winding from the far edge to your base.
 All block textures are procedurally generated 16×16 pixel art (`src/textures.rs`) —
 crisp Minecraft-style faces on every cube.
 

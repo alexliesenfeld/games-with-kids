@@ -1,0 +1,7 @@
+# Trunk build config.
+# post-build: the source_packs jingles (33 unused Kenney takes, ~7 MB) are
+# never referenced by the SoundLibrary — keep them out of the web bundle.
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["-c", "rm -f dist/assets/sounds/source_packs/jingles_*.wav"]

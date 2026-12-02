@@ -31,12 +31,19 @@ fn fbm(p: vec2<f32>) -> f32 {
     var v = 0.0;
     var amp = 0.55;
     var q = p;
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < 3; i++) {
         v += vnoise(q) * amp;
         q = q * 2.03 + vec2<f32>(17.3, 9.1);
         amp *= 0.5;
     }
     return v;
+}
+
+// cheap 2-octave variant for soft, low-frequency detail (perf: the sky dome
+// covers the whole screen — fullscreen window = 4x the pixel cost, so every
+// noise octave saved matters)
+fn fbm2(p: vec2<f32>) -> f32 {
+    return vnoise(p) * 0.65 + vnoise(p * 2.03 + vec2<f32>(17.3, 9.1)) * 0.3;
 }
 
 @fragment
@@ -48,11 +55,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // ---- base gradient ----
     var col = mix(horizon_color.rgb, zenith_color.rgb, pow(clamp(dir.y, 0.0, 1.0), 0.55));
-    // below-horizon: stay near the horizon color at grazing angles (the giant
-    // ground slab hides most of this anyway; only a hair-thin band peeks past
-    // its edge) and only darken well below the horizon line.
-    let below = clamp(-dir.y * 2.0, 0.0, 1.0);
-    col = mix(col, horizon_color.rgb * 0.55, below * below);
+    // below the horizon the dome keeps the horizon color: that is exactly the
+    // fog color the far lowland fades into, so ground, fog and sky meet
+    // seamlessly (the old darkening showed as a dark band under the sky)
 
     // ---- sun disc + glow ----
     let sd = max(dot(dir, normalize(sun_dir_day.xyz)), 0.0);
@@ -60,9 +65,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     col += vec3<f32>(1.0, 0.88, 0.6) * pow(sd, 600.0) * 3.0 * sun_up;
     col += vec3<f32>(1.0, 0.55, 0.25) * pow(sd, 10.0) * 0.22 * sun_up;
 
-    // ---- moon ----
+    // ---- sunset/moonrise glow band hugging the horizon, centered on the sun's azimuth ----
+    let horiz_glow = pow(max(1.0 - abs(dir.y) * 3.4, 0.0), 2.0);
+    let sun_az = max(dot(normalize(vec3<f32>(dir.x, 0.0, dir.z)), normalize(vec3<f32>(sun_dir_day.x, 0.0, sun_dir_day.z))), 0.0);
+    col += vec3<f32>(1.0, 0.48, 0.2) * horiz_glow * pow(sun_az, 5.0) * sunset * (0.3 + 0.7 * day) * 0.85;
+
+    // ---- moon (with faint crater dimming inside the disc) ----
     let md = max(dot(dir, normalize(-sun_dir_day.xyz)), 0.0);
-    col += vec3<f32>(0.85, 0.92, 1.0) * pow(md, 1200.0) * 2.5 * (1.0 - sun_up);
+    let moon_disc = pow(md, 1200.0);
+    if (moon_disc > 0.005) {
+        let crat = vnoise(vec2<f32>(dir.x * 900.0, dir.y * 900.0) + vec2<f32>(7.7, 3.1));
+        let crater_dim = 1.0 - 0.45 * smoothstep(0.45, 0.75, crat);
+        col += vec3<f32>(0.85, 0.92, 1.0) * moon_disc * 2.5 * crater_dim * (1.0 - sun_up);
+    }
     col += vec3<f32>(0.5, 0.6, 0.9) * pow(md, 24.0) * 0.08 * (1.0 - sun_up);
 
     // ---- stars ----
@@ -73,16 +88,47 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let st = hash21(cell);
         let f = fract(sp) - vec2<f32>(0.5, 0.5);
         let star = smoothstep(0.09, 0.0, length(f)) * step(0.978, st);
-        col += vec3<f32>(star * star_alpha * clamp(dir.y * 3.0, 0.0, 1.0));
+        // twinkle: each star pulses on its own clock
+        let tw = 0.7 + 0.3 * sin(time * (1.5 + st * 4.0) + st * 40.0);
+        col += vec3<f32>(star * star_alpha * tw * clamp(dir.y * 3.0, 0.0, 1.0));
+
+        // ---- milky way: a faint noise-lit band across the night sky ----
+        let bp = vec2<f32>(dir.x * 0.81 - dir.z * 0.59, dir.x * 0.59 + dir.z * 0.81);
+        let band = exp(-abs(bp.y + 0.22 * sin(bp.x * 0.6)) * 2.6);
+        let neb = fbm2(vec2<f32>(bp.x * 2.0, bp.y * 7.0) + vec2<f32>(3.3, 8.1));
+        col += vec3<f32>(0.45, 0.38, 0.62) * band * (0.35 + 0.65 * neb)
+            * star_alpha * 0.3 * clamp(dir.y * 3.0, 0.0, 1.0);
+
+        // ---- occasional shooting star ----
+        let period = 16.0;
+        let cyc = floor(time / period);
+        let h = hash21(vec2<f32>(cyc, 7.31));
+        if (h > 0.6) {
+            let lt = fract(time / period);
+            if (lt < 0.22) {
+                let hx = -6.0 + lt / 0.22 * 12.0; // head sweeps across the sky
+                let hy = 4.0 + h * 10.0;
+                let tail = smoothstep(hx + 2.5, hx, sp.x); // bright head, fading tail
+                let band = smoothstep(0.10, 0.0, abs(sp.y - hy));
+                let head = smoothstep(0.16, 0.0, length(sp - vec2<f32>(hx, hy)));
+                let s = (band * tail + head * 1.6) * star_alpha;
+                col += vec3<f32>(s, s * 0.95, s * 0.8);
+            }
+        }
     }
 
-    // ---- drifting clouds (projected onto a virtual plane) ----
+    // ---- drifting VOXEL clouds (chunky Minecraft-style, projected onto a
+    // virtual plane; sampling is quantized to cells so the cloud masses read
+    // as blocky slabs instead of soft wisps) ----
     if (dir.y > 0.03) {
         let plane = dir.xz / dir.y; // perspective projection
-        let p1 = plane * 0.55 + vec2<f32>(time * 0.015, time * 0.006);
-        let p2 = plane * 1.3 + vec2<f32>(time * -0.022, time * 0.004) + vec2<f32>(40.0, 0.0);
-        let c = fbm(p1) * 0.65 + fbm(p2) * 0.35;
-        let cloud = smoothstep(0.48, 0.78, c);
+        let cell = 0.42; // cloud "block" size in plane space
+        let p1 = floor((plane * 0.55 + vec2<f32>(time * 0.015, time * 0.006)) / cell) * cell;
+        let p2 = floor((plane * 1.3 + vec2<f32>(time * -0.022, time * 0.004) + vec2<f32>(40.0, 0.0)) / cell) * cell;
+        let c = fbm(p1) * 0.65 + fbm2(p2) * 0.35;
+        // near-binary coverage → crisp blocky outlines (a touch of softness
+        // via a second threshold for a two-level opacity like Minecraft)
+        let cloud = step(0.52, c) * 0.75 + step(0.60, c) * 0.25;
         // cloud color: white at noon, slate at night, pink at sunset
         let cloud_day = vec3<f32>(0.98, 0.99, 1.0);
         let cloud_night = vec3<f32>(0.10, 0.12, 0.19);
@@ -93,20 +139,33 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         col = mix(col, cc, cloud * fade * 0.85);
     }
 
-    // ---- distant mountain silhouettes on the horizon ----
-    let az = atan2(dir.z, dir.x);
-    // far ridge: lighter, taller-frequency
-    let far_h = 0.10 + 0.06 * fbm(vec2<f32>(az * 2.2, 3.7));
-    let near_h = 0.045 + 0.05 * fbm(vec2<f32>(az * 3.4, 11.2));
-    let far_ridge = smoothstep(far_h + 0.01, far_h - 0.01, dir.y) * step(0.0, dir.y);
-    let near_ridge = smoothstep(near_h + 0.008, near_h - 0.008, dir.y) * step(0.0, dir.y);
-    let ridge_far_col = mix(vec3<f32>(0.24, 0.33, 0.45), vec3<f32>(0.65, 0.72, 0.85), day);
-    let ridge_near_col = mix(vec3<f32>(0.10, 0.15, 0.16), vec3<f32>(0.32, 0.44, 0.30), day);
-    col = mix(col, ridge_far_col, far_ridge * 0.9);
-    col = mix(col, ridge_near_col, near_ridge * 0.95);
-    // snow caps on the far ridge tips
-    let snow = smoothstep(far_h - 0.02, far_h, dir.y) * far_ridge;
-    col = mix(col, mix(vec3<f32>(0.5, 0.55, 0.65), vec3<f32>(0.95, 0.97, 1.0), day), snow * 0.8);
+    // ---- distant mountain silhouettes on the horizon (skipped entirely
+    // when looking well above it — saves the fbm calls per pixel). Jagged
+    // ranges in hazy blue: aerial perspective pulls them toward the horizon
+    // color (= the fog color), and their bases dissolve into the haze — the
+    // old flat, dark-green bands read as a wall under the sky. ----
+    if (dir.y < 0.2) {
+    // seamless around the full circle (atan2 azimuth had a cut at ±180°)
+    let ring = normalize(dir.xz);
+    // far range: ridged noise → sharp peaks of varied height
+    let pk = 1.0 - abs(2.0 * fbm(ring * 3.1 + vec2<f32>(3.7, 1.3)) - 1.0);
+    let far_h = 0.015 + 0.075 * pk * pk;
+    // near range: low rolling hills
+    let near_h = 0.006 + 0.028 * fbm(ring * 5.3 + vec2<f32>(11.2, 4.9));
+    let above = step(0.0, dir.y);
+    let far_ridge = smoothstep(far_h + 0.004, far_h - 0.004, dir.y) * above;
+    let near_ridge = smoothstep(near_h + 0.003, near_h - 0.003, dir.y) * above;
+    let base_haze = smoothstep(0.0, 0.035, dir.y);
+    let far_tint = mix(vec3<f32>(0.18, 0.22, 0.36), vec3<f32>(0.46, 0.56, 0.76), day);
+    let near_tint = mix(vec3<f32>(0.07, 0.10, 0.15), vec3<f32>(0.34, 0.46, 0.44), day);
+    let far_col = mix(horizon_color.rgb, far_tint, 0.15 + 0.35 * base_haze);
+    let near_col = mix(horizon_color.rgb, near_tint, 0.2 + 0.4 * base_haze);
+    col = mix(col, far_col, far_ridge);
+    // snow caps only on the tallest peaks
+    let snow = smoothstep(far_h - 0.012, far_h, dir.y) * far_ridge * smoothstep(0.05, 0.075, far_h);
+    col = mix(col, mix(vec3<f32>(0.45, 0.5, 0.62), vec3<f32>(0.92, 0.95, 1.0), day), snow * 0.55);
+    col = mix(col, near_col, near_ridge);
+    }
 
     return vec4<f32>(col, 1.0);
 }

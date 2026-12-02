@@ -272,6 +272,7 @@ pub fn play_variants(
 /// Channel + base volume are derived from the asset's file stem (`coins`,
 /// `ui_click`, …), so adding a new sound requires zero mix bookkeeping.
 /// `PlaybackSettings::DESPAWN` cleans the entity up when playback ends.
+#[cfg_attr(target_family = "wasm", allow(unused_variables))]
 fn spawn_oneshot(
     commands: &mut Commands,
     handle: &Handle<AudioSource>,
@@ -288,22 +289,38 @@ fn spawn_oneshot(
     let settings = settings_cache::get();
     let v = base_volume(tag) * vol * settings.multiplier(channel);
 
-    let mut entity = commands.spawn((
-        AudioPlayer::new(handle.clone()),
-        PlaybackSettings::DESPAWN
-            .with_volume(Volume::Linear(v))
-            .with_speed(speed),
-    ));
-    if let Some(pos) = pos {
-        // Spatial one-shot: a Transform (GlobalTransform auto-added) marks the
-        // emitter; `with_spatial(true)` routes it through the camera listener.
-        entity.insert((
-            Transform::from_translation(pos),
+    // Browser: rodio has no wasm output — route through Web Audio instead.
+    // (spatial panning is approximated as plain volume for now)
+    #[cfg(target_family = "wasm")]
+    {
+        let path = handle
+            .path()
+            .map(|p| p.path().to_string_lossy().to_string())
+            .unwrap_or_default();
+        crate::audio_web::play(&path, v, speed, false);
+        let _ = pos;
+        return;
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let mut entity = commands.spawn((
+            AudioPlayer::new(handle.clone()),
             PlaybackSettings::DESPAWN
                 .with_volume(Volume::Linear(v))
-                .with_speed(speed)
-                .with_spatial(true),
+                .with_speed(speed),
         ));
+        if let Some(pos) = pos {
+            // Spatial one-shot: a Transform (GlobalTransform auto-added) marks the
+            // emitter; `with_spatial(true)` routes it through the camera listener.
+            entity.insert((
+                Transform::from_translation(pos),
+                PlaybackSettings::DESPAWN
+                    .with_volume(Volume::Linear(v))
+                    .with_speed(speed)
+                    .with_spatial(true),
+            ));
+        }
     }
 }
 
@@ -364,9 +381,21 @@ pub enum MusicTrack {
     None,
     /// Calm/mysterious loop — menus, between-wave calm.
     Menu,
-    /// Tense loop — active wave combat.
-    Battle,
+    /// Combat music: entry `n` of [`BATTLE_PLAYLIST`].
+    Battle(usize),
 }
+
+/// Battle music (CC0 "Abstraction" loops, see assets/music/LICENSE-…). The
+/// music director rotates through it — a new melody every 1–2 minutes
+/// (playtest: one 28 s loop for the whole game got monotonous). Each track
+/// loops seamlessly until its turn is over.
+pub const BATTLE_PLAYLIST: [&str; 5] = [
+    "music/battle_loop",
+    "music/battle_what_a_view",
+    "music/battle_mysterious_traveler",
+    "music/battle_coral_reef",
+    "music/battle_hope_of_rain",
+];
 
 /// Volume envelope of the current track (for crossfading).
 #[derive(Component)]
@@ -381,29 +410,44 @@ pub struct MusicFade {
 
 /// Start (or switch) the looping music bed with a crossfade. Spawning a new
 /// track fades it in while `music_fade_out` fades the old one and despawns it.
+#[cfg_attr(target_family = "wasm", allow(unused_variables))]
 pub fn start_music(commands: &mut Commands, server: &AssetServer, track: MusicTrack) {
     let file = match track {
         MusicTrack::None => return,
         MusicTrack::Menu => "music/menu_loop",
-        MusicTrack::Battle => "music/battle_loop",
+        MusicTrack::Battle(n) => BATTLE_PLAYLIST[n % BATTLE_PLAYLIST.len()],
     };
-    commands.spawn((
-        // WAV (PCM), not OGG: Vorbis decoding per-sample inside rodio's realtime
-        // callback caused audible stutter at startup. PCM = trivial memcpy.
-        AudioPlayer::new(server.load(format!("{file}.wav"))),
-        PlaybackSettings::LOOP,
-        MusicTag,
-        MusicFade {
-            target: 1.0,
-            current: 0.0,
-            fade_speed: 0.8,
-        },
-    ));
+    // Browser: Web Audio looping source (the JS side stops the previous track)
+    #[cfg(target_family = "wasm")]
+    {
+        let settings = settings_cache::get();
+        crate::audio_web::play(
+            &format!("{file}.wav"),
+            settings.multiplier(Channel::Music),
+            1.0,
+            true,
+        );
+        return;
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        commands.spawn((
+            // WAV (PCM), not OGG: Vorbis decoding per-sample inside rodio's realtime
+            // callback caused audible stutter at startup. PCM = trivial memcpy.
+            AudioPlayer::new(server.load(format!("{file}.wav"))),
+            PlaybackSettings::LOOP,
+            MusicTag,
+            MusicFade {
+                target: 1.0,
+                current: 0.0,
+                fade_speed: 0.8,
+            },
+        ));
+    }
 }
 
 /// Fade out and despawn every currently playing music entity.
-#[allow(dead_code)]
-pub fn music_fade_out(commands: &mut Commands, music: Query<(Entity, &MusicFade)>) {
+pub fn music_fade_out(commands: &mut Commands, music: &Query<(Entity, &MusicFade)>) {
     for (e, fade) in music.iter() {
         // will be despawned by the fade system once silent
         commands.entity(e).insert(MusicFade {

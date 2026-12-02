@@ -12,6 +12,7 @@ use crate::resources::*;
 use crate::textures::Textures;
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::*;
+use rand::RngExt;
 
 /// High-level app state.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, States)]
@@ -31,10 +32,22 @@ struct MainMenu;
 #[derive(Component)]
 struct PlayButton;
 
-/// Menu music controller: starts the menu loop once, on first entry.
-fn menu_on_enter(mut commands: Commands, server: Res<AssetServer>, track: Res<MusicTrack>) {
-    if *track == MusicTrack::None {
+/// Menu music controller: (re)start the calm menu loop whenever we're in the
+/// menu and it isn't already playing. Sets `MusicTrack` so this runs once per
+/// entry — previously it spawned a new loop EVERY FRAME while in the menu,
+/// stacking hundreds of overlapping music players.
+fn menu_on_enter(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    mut track: ResMut<MusicTrack>,
+    music: Query<Entity, With<audio::MusicTag>>,
+) {
+    if *track != MusicTrack::Menu {
+        for e in music.iter() {
+            commands.entity(e).despawn();
+        }
         audio::start_music(&mut commands, &server, MusicTrack::Menu);
+        *track = MusicTrack::Menu;
     }
 }
 
@@ -116,8 +129,9 @@ fn menu_build(commands: &mut Commands, textures: &Textures) {
                 ));
             })
             .observe(
-                |_: On<Pointer<Click>>, mut next: ResMut<NextState<GameState>>,
+                |click: On<Pointer<Click>>, mut next: ResMut<NextState<GameState>>,
                  mut commands: Commands, lib: Res<audio::SoundLibrary>| {
+                    info!("menu: game started (PLAY clicked, {:?})", click.button);
                     next.set(GameState::InGame);
                     audio::play(&mut commands, &lib.ui_confirm, 0.8, 1.0);
                 },
@@ -161,30 +175,48 @@ fn menu_input(
         .iter()
         .any(|pad| pad.just_pressed(GamepadButton::Start));
     if enter || space || pad_start {
+        info!("menu: game started (enter={enter} space={space} gamepad start={pad_start})");
         next.set(GameState::InGame);
         audio::play(&mut commands, &lib.ui_confirm, 0.8, 1.0);
     }
 }
 
 /// Switch the music to the battle loop when the first wave becomes active.
+/// Switch to battle music when the first wave marches, then rotate through
+/// the battle playlist: a crossfade to the next melody every 1–2 minutes.
 fn music_director(
     mut commands: Commands,
+    time: Res<Time>,
     server: Res<AssetServer>,
     wave: Res<crate::waves::WaveState>,
     game: Res<Game>,
     mut track: ResMut<MusicTrack>,
-    music: Query<Entity, With<audio::MusicTag>>,
+    music: Query<(Entity, &audio::MusicFade)>,
+    mut next_switch: Local<f32>,
 ) {
-    // battle: when mobs are actually marching
-    if *track != MusicTrack::Battle && wave.phase == crate::waves::Phase::Active && !game.game_over
-    {
-        // fade out whatever is playing
-        for e in music.iter() {
-            commands.entity(e).despawn();
-        }
-        audio::start_music(&mut commands, &server, MusicTrack::Battle);
-        *track = MusicTrack::Battle;
+    if game.game_over {
+        return;
     }
+    let next = match *track {
+        // battle: when mobs are actually marching (random first track)
+        MusicTrack::Menu | MusicTrack::None if wave.phase == crate::waves::Phase::Active => {
+            rand::rng().random_range(0..audio::BATTLE_PLAYLIST.len())
+        }
+        MusicTrack::Battle(n) => {
+            *next_switch -= time.delta_secs();
+            if *next_switch > 0.0 {
+                return;
+            }
+            (n + 1) % audio::BATTLE_PLAYLIST.len()
+        }
+        _ => return,
+    };
+    // crossfade: the old track fades out while the new one fades in
+    audio::music_fade_out(&mut commands, &music);
+    audio::start_music(&mut commands, &server, MusicTrack::Battle(next));
+    *track = MusicTrack::Battle(next);
+    *next_switch = rand::rng().random_range(60.0..120.0);
+    info!("music: {} for {:.0} s", audio::BATTLE_PLAYLIST[next], *next_switch);
 }
 
 /// Remove the menu overlay when leaving the menu state.
@@ -230,11 +262,14 @@ fn game_over_to_menu(
 }
 
 /// Return to the menu also resets the run so "PLAY" starts a fresh game.
+#[allow(clippy::too_many_arguments)]
 fn reset_on_menu_enter(
     mut game: ResMut<Game>,
     mut state: ResMut<crate::waves::WaveState>,
     mut selected: ResMut<crate::towers::SelectedTower>,
     mut selected_entity: ResMut<crate::towers::SelectedTowerEntity>,
+    mut tod: ResMut<crate::sky::TimeOfDay>,
+    mut player: Query<&mut Transform, With<crate::player::Player>>,
     mobs: Query<Entity, With<Mob>>,
     towers: Query<Entity, With<Tower>>,
     projectiles: Query<Entity, With<Projectile>>,
@@ -245,8 +280,39 @@ fn reset_on_menu_enter(
     }
     *game = Game::default();
     *state = crate::waves::WaveState::default();
-    selected.0 = Some(crate::towers::TowerKind::Archer);
+    // a fresh run starts with nothing in hand: pick a tower (1–5) to build
+    selected.0 = None;
     selected_entity.0 = None;
+    // …in the morning, with Steve back at his spawn point
+    *tod = crate::sky::TimeOfDay::default();
+    let (i, j) = crate::player::SPAWN_TILE;
+    let spawn = crate::world::tile_to_world(i, j);
+    for mut tf in player.iter_mut() {
+        tf.translation = Vec3::new(spawn.x, 0.0, spawn.y);
+    }
+}
+
+/// "New game" (pause screen button / N / gamepad Start there): restart the
+/// run right away. Goes through the menu state for one frame so the normal
+/// reset (`reset_on_menu_enter`) and map rebuild (OnEnter(InGame)) run.
+#[derive(Resource, Default)]
+pub struct NewGameRequested(pub bool);
+
+fn new_game_request(
+    mut request: ResMut<NewGameRequested>,
+    state: Res<State<GameState>>,
+    mut next: ResMut<NextState<GameState>>,
+) {
+    if !request.0 {
+        return;
+    }
+    match state.get() {
+        GameState::InGame => next.set(GameState::Menu),
+        GameState::Menu => {
+            next.set(GameState::InGame);
+            request.0 = false;
+        }
+    }
 }
 
 pub struct MenuPlugin;
@@ -254,19 +320,14 @@ pub struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<GameState>()
+            .init_resource::<NewGameRequested>()
             .add_systems(OnEnter(GameState::Menu), (reset_on_menu_enter, menu_setup))
             .add_systems(OnExit(GameState::Menu), menu_on_exit)
             .add_systems(
                 Update,
-                (
-                    menu_input,
-                    menu_setup_retry,
-                    menu_on_enter,
-                    music_director,
-                )
-                    .run_if(in_state(GameState::Menu)),
+                (menu_input, menu_setup_retry, menu_on_enter).run_if(in_state(GameState::Menu)),
             )
             .add_systems(Update, music_director)
-            .add_systems(Update, game_over_to_menu);
+            .add_systems(Update, (game_over_to_menu, new_game_request));
     }
 }

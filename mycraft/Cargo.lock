@@ -3267,7 +3267,10 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "bevy_ecs",
+ "getrandom 0.4.3",
  "rand 0.10.4",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

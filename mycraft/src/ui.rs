@@ -36,11 +36,17 @@ struct UpgradeButton;
 #[derive(Component)]
 struct SellButton;
 #[derive(Component)]
+struct RepairButton;
+#[derive(Component)]
 struct MinimapBase;
 
 /// Gameplay HUD root node — hidden while the main menu is showing.
 #[derive(Component)]
 struct HudVisible;
+
+/// Live FPS readout (rolled average, updated twice a second).
+#[derive(Component)]
+struct FpsText;
 
 // ---------- settings screen ----------
 
@@ -61,6 +67,8 @@ enum SettingsAction {
     ZoomDown,
     ZoomUp,
     InvertY,
+    ResolutionDown,
+    ResolutionUp,
     Ssao,
     Shadows,
     MasterDown,
@@ -106,7 +114,7 @@ fn apply_graphics_settings(
         if settings.ssao {
             commands
                 .entity(cam)
-                .insert(bevy::pbr::ScreenSpaceAmbientOcclusion::default());
+                .insert(crate::render_scale::ssao());
         } else {
             commands
                 .entity(cam)
@@ -125,6 +133,8 @@ fn apply_graphics_settings(
 /// Note: `CursorIcon` is *not* a required component on the window entity
 /// (only `CursorOptions` is), so the icon must be inserted by hand — the
 /// joined query alone never matched and both features silently no-op'd.
+/// Desktop only for the custom icon: browsers can't load custom image cursors
+/// (the pointer would just vanish), so the web keeps the OS arrow.
 fn update_cursor(
     mut windows: Query<
         (Entity, &mut bevy::window::CursorOptions, Option<&mut bevy::window::CursorIcon>),
@@ -132,32 +142,68 @@ fn update_cursor(
     >,
     mouse: Res<ButtonInput<MouseButton>>,
     textures: Option<Res<Textures>>,
+    #[cfg_attr(target_family = "wasm", allow(unused_mut))]
     mut set_icon: Local<bool>,
+    #[cfg_attr(target_family = "wasm", allow(unused_mut))]
     mut commands: Commands,
 ) {
-    let Ok((entity, mut cursor, icon)) = windows.single_mut() else {
-        return;
-    };
-    // hide the OS pointer while orbiting; bring it back for UI interaction
-    cursor.visible = !mouse.pressed(MouseButton::Right);
+    #[cfg(target_family = "wasm")]
+    {
+        // web: only manage pointer visibility (orbiting hides it)
+        let Ok((_, mut cursor, _)) = windows.single_mut() else {
+            return;
+        };
+        // write only on change: any write to CursorOptions makes bevy_winit
+        // re-apply visibility + grab mode to the OS that frame
+        let visible = !mouse.pressed(MouseButton::Right);
+        if cursor.visible != visible {
+            cursor.visible = visible;
+        }
+        let _ = (textures, set_icon, commands);
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let Ok((entity, mut cursor, icon)) = windows.single_mut() else {
+            return;
+        };
+        // While orbiting (right-drag) the pointer is hidden AND locked in
+        // place: the camera reads raw mouse deltas, so the hidden cursor no
+        // longer wanders off — and out of the window, where the next
+        // right-click would land outside the game. Released where it was.
+        // Write only on change: every write to CursorOptions made bevy_winit
+        // re-apply visibility + cursor grab through the macOS window server
+        // (~10% of the main thread, measured with `sample`)
+        let orbiting = mouse.pressed(MouseButton::Right);
+        if cursor.visible == orbiting {
+            cursor.visible = !orbiting;
+        }
+        let grab = if orbiting {
+            bevy::window::CursorGrabMode::Locked
+        } else {
+            bevy::window::CursorGrabMode::None
+        };
+        if cursor.grab_mode != grab {
+            cursor.grab_mode = grab;
+        }
 
-    // install the crosshair once textures exist
-    if let Some(tex) = textures.as_ref() {
-        if !*set_icon {
-            let custom = bevy::window::CursorIcon::Custom(bevy::window::CustomCursor::Image(
-                bevy::window::CustomCursorImage {
-                    handle: tex.cursor_icon.clone(),
-                    hotspot: (8, 8), // 16x16 art, centered tip
-                    ..default()
-                },
-            ));
-            match icon {
-                Some(mut icon) => *icon = custom,
-                None => {
-                    commands.entity(entity).insert(custom);
+        // install the crosshair once textures exist
+        if let Some(tex) = textures.as_ref() {
+            if !*set_icon {
+                let custom = bevy::window::CursorIcon::Custom(bevy::window::CustomCursor::Image(
+                    bevy::window::CustomCursorImage {
+                        handle: tex.cursor_icon.clone(),
+                        hotspot: (8, 8), // 16x16 art, centered tip
+                        ..default()
+                    },
+                ));
+                match icon {
+                    Some(mut icon) => *icon = custom,
+                    None => {
+                        commands.entity(entity).insert(custom);
+                    }
                 }
+                *set_icon = true;
             }
-            *set_icon = true;
         }
     }
 }
@@ -204,15 +250,33 @@ fn setup_minimap(
     });
 }
 
+/// Minimap redraw throttle: the full tile rewrite (roads, ponds, dots) ran
+/// every frame — 5 Hz is plenty for a live map and cuts per-frame UI work.
 fn update_minimap(
+    time: Res<Time>,
+    mut throttle: Local<f32>,
     minimap: Res<MinimapImage>,
     mut images: ResMut<Assets<Image>>,
+    // self-heal: `setup_minimap`'s queued attach raced `setup_ui`'s spawn at
+    // startup — if the node didn't exist yet the image was never attached and
+    // the minimap silently vanished. Re-attach here whenever it's missing.
+    mut map_nodes: Query<&mut ImageNode, With<MinimapBase>>,
     bp: Res<crate::world::MapBlueprint>,
     roads: Query<&Transform, With<Base>>,
     mobs: Query<(&Transform, &Mob)>,
     towers: Query<&Transform, (With<Tower>, Without<Base>)>,
     player: Single<&Transform, (With<crate::player::Player>, Without<Tower>, Without<Base>)>,
 ) {
+    for mut node in map_nodes.iter_mut() {
+        if node.image != minimap.0 {
+            node.image = minimap.0.clone();
+        }
+    }
+    *throttle += time.delta_secs();
+    if *throttle < 0.2 {
+        return;
+    }
+    *throttle = 0.0;
     let Some(img) = images.get_mut(&minimap.0) else {
         return;
     };
@@ -260,9 +324,7 @@ fn update_minimap(
     }
     // base
     if let Some(tf) = roads.iter().next() {
-        let off = (crate::world::GRID as f32 - 1.0) / 2.0;
-        let i = (tf.translation.x + off) as i32;
-        let j = (tf.translation.z + off) as i32;
+        let (i, j) = crate::world::world_to_tile(Vec2::new(tf.translation.x, tf.translation.z));
         for di in -1..=1 {
             for dj in -1..=1 {
                 px(data, i + di, j + dj, [200, 60, 50, 255]);
@@ -270,24 +332,20 @@ fn update_minimap(
         }
     }
     // towers (gold)
-    let off = (crate::world::GRID as f32 - 1.0) / 2.0;
     for tf in towers.iter() {
-        let i = (tf.translation.x + off) as i32;
-        let j = (tf.translation.z + off) as i32;
+        let (i, j) = crate::world::world_to_tile(Vec2::new(tf.translation.x, tf.translation.z));
         px(data, i, j, [230, 190, 60, 255]);
         px(data, i + 1, j, [230, 190, 60, 255]);
         px(data, i, j + 1, [230, 190, 60, 255]);
     }
     // mobs (red)
     for (tf, _mob) in mobs.iter() {
-        let i = (tf.translation.x + off) as i32;
-        let j = (tf.translation.z + off) as i32;
+        let (i, j) = crate::world::world_to_tile(Vec2::new(tf.translation.x, tf.translation.z));
         px(data, i, j, [235, 60, 60, 255]);
     }
     // player (white)
     let ptf = player.into_inner();
-    let i = (ptf.translation.x + off) as i32;
-    let j = (ptf.translation.z + off) as i32;
+    let (i, j) = crate::world::world_to_tile(Vec2::new(ptf.translation.x, ptf.translation.z));
     px(data, i, j, [255, 255, 255, 255]);
     px(data, i + 1, j, [255, 255, 255, 255]);
     px(data, i, j + 1, [255, 255, 255, 255]);
@@ -385,7 +443,7 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
             HudVisible,
         ))
         .with_children(|bar| {
-            for kind in TowerKind::all() {
+            for (i, kind) in TowerKind::all().into_iter().enumerate() {
                 let cost = kind.stats().0;
                 let icon: Handle<Image> = match kind {
                     TowerKind::Archer => textures.bow_icon.clone(),
@@ -407,7 +465,8 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
                 ))
                 .with_children(|b| {
                     b.spawn(icon_node(&icon, 30.0));
-                    b.spawn(text_node(kind.name().to_string(), 14.0, TEXT));
+                    // digit badge matches the 1-5 build hotkeys
+                    b.spawn(text_node(format!("[{}] {}", i + 1, kind.name()), 14.0, TEXT));
                     b.spawn(text_node(format!("{} emeralds", cost), 12.0, ACCENT));
                 })
                 .observe(
@@ -443,14 +502,16 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
         ))
         .with_children(|p| {
             for line in [
-                "WASD move · Space jump",
+                "WASD / Q E move · Space jump",
                 "Right-drag look · Scroll zoom",
+                "←/→ rotate camera",
                 "1-5 pick tower · Click to build",
                 "Right-click a tower to upgrade",
-                "P settings · Esc deselect",
+                "P pause / new game · Esc deselect",
             ] {
                 p.spawn(text_node(line.to_string(), 12.0, TEXT));
             }
+            p.spawn((text_node(String::new(), 12.0, Color::srgb(0.55, 0.75, 0.55)), FpsText));
         });
 
     // ---- tower panel (upgrade / sell), bottom-left ----
@@ -468,7 +529,9 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
             BackgroundColor(PANEL),
             Visibility::Hidden,
             TowerPanel,
-            HudVisible,
+            // NOTE: no HudVisible here — hud_visibility forces every HudVisible
+            // node to Inherited in-game, which fought tower_panel_update's
+            // Hidden/Visible toggling and made the panel flicker.
         ))
         .with_children(|p| {
             p.spawn((text_node(String::new(), 16.0, TEXT), PanelNameText));
@@ -516,6 +579,26 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
                      mut commands: Commands, lib: Res<crate::audio::SoundLibrary>| {
                         action.0 = Some(PanelRequest::Sell);
                         crate::audio::play(&mut commands, &lib.ui_click, 0.6, 0.95);
+                    },
+                );
+                // repair: only meaningful when the tower was damaged by a creeper
+                row.spawn((
+                    Button,
+                    Node {
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.25, 0.4, 0.55, 0.9)),
+                    RepairButton,
+                ))
+                .with_children(|b| {
+                    b.spawn(text_node("Repair [R] 25 em".to_string(), 13.0, TEXT));
+                })
+                .observe(
+                    |_: On<Pointer<Click>>, mut action: ResMut<PanelAction>,
+                     mut commands: Commands, lib: Res<crate::audio::SoundLibrary>| {
+                        action.0 = Some(PanelRequest::Repair);
+                        crate::audio::play(&mut commands, &lib.ui_click, 0.6, 1.1);
                     },
                 );
             });
@@ -666,6 +749,8 @@ fn apply_settings_action(
             settings.zoom_sensitivity = S::adjust_sensitivity(settings.zoom_sensitivity, -1)
         }
         SettingsAction::InvertY => settings.invert_y = !settings.invert_y,
+        SettingsAction::ResolutionUp => settings.resolution = (settings.resolution + 1).min(2),
+        SettingsAction::ResolutionDown => settings.resolution = settings.resolution.saturating_sub(1),
         SettingsAction::Ssao => settings.ssao = !settings.ssao,
         SettingsAction::Shadows => settings.shadows = !settings.shadows,
         SettingsAction::MasterUp => audio.master = S::adjust(audio.master, 1),
@@ -682,6 +767,7 @@ fn dec_action(a: SettingsAction) -> SettingsAction {
     match a {
         SettingsAction::SensitivityUp => SettingsAction::SensitivityDown,
         SettingsAction::ZoomUp => SettingsAction::ZoomDown,
+        SettingsAction::ResolutionUp => SettingsAction::ResolutionDown,
         SettingsAction::MasterUp => SettingsAction::MasterDown,
         SettingsAction::MusicUp => SettingsAction::MusicDown,
         SettingsAction::SfxUp => SettingsAction::SfxDown,
@@ -693,6 +779,7 @@ fn inc_action(a: SettingsAction) -> SettingsAction {
     match a {
         SettingsAction::SensitivityDown => SettingsAction::SensitivityUp,
         SettingsAction::ZoomDown => SettingsAction::ZoomUp,
+        SettingsAction::ResolutionDown => SettingsAction::ResolutionUp,
         SettingsAction::MasterDown => SettingsAction::MasterUp,
         SettingsAction::MusicDown => SettingsAction::MusicUp,
         SettingsAction::SfxDown => SettingsAction::SfxUp,
@@ -738,6 +825,7 @@ fn setup_settings_panel(mut commands: Commands) {
                 settings_row(card, SettingsAction::SensitivityUp, "Camera speed");
                 settings_row(card, SettingsAction::ZoomUp, "Zoom speed");
                 settings_row(card, SettingsAction::InvertY, "Invert look Y");
+                settings_row(card, SettingsAction::ResolutionUp, "Resolution");
                 settings_row(card, SettingsAction::Ssao, "Ambient occlusion");
                 settings_row(card, SettingsAction::Shadows, "Shadows");
                 settings_row(card, SettingsAction::MasterUp, "Master volume");
@@ -746,9 +834,31 @@ fn setup_settings_panel(mut commands: Commands) {
                 card.spawn(Node {
                     margin: UiRect::top(Val::Px(14.0)),
                     justify_content: JustifyContent::Center,
+                    column_gap: Val::Px(12.0),
                     ..default()
                 })
                 .with_children(|foot| {
+                    // restart the run: fresh map, money, wave 1
+                    foot.spawn((
+                        Button,
+                        Node {
+                            padding: UiRect::axes(Val::Px(22.0), Val::Px(8.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.55, 0.22, 0.18, 0.95)),
+                    ))
+                    .with_children(|b| {
+                        b.spawn(text_node("New game  [N]".to_string(), 15.0, TEXT));
+                    })
+                    .observe(
+                        |_: On<Pointer<Click>>, mut open: ResMut<SettingsOpen>,
+                         mut request: ResMut<crate::menu::NewGameRequested>,
+                         mut commands: Commands, lib: Res<crate::audio::SoundLibrary>| {
+                            open.0 = false;
+                            request.0 = true;
+                            crate::audio::play(&mut commands, &lib.ui_confirm, 0.6, 1.0);
+                        },
+                    );
                     foot.spawn((
                         Button,
                         Node {
@@ -779,10 +889,23 @@ fn settings_toggle(
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
     mut open: ResMut<SettingsOpen>,
+    mut new_game: ResMut<crate::menu::NewGameRequested>,
+    mut commands: Commands,
+    lib: Res<crate::audio::SoundLibrary>,
 ) {
     let pad_toggle = gamepads
         .iter()
         .any(|pad| pad.just_pressed(GamepadButton::Select));
+    // while the pause screen is open: N / gamepad Start = New game
+    let pad_new = gamepads
+        .iter()
+        .any(|pad| pad.just_pressed(GamepadButton::Start));
+    if open.0 && (keys.just_pressed(KeyCode::KeyN) || pad_new) {
+        open.0 = false;
+        new_game.0 = true;
+        crate::audio::play(&mut commands, &lib.ui_confirm, 0.6, 1.0);
+        return;
+    }
     if keys.just_pressed(KeyCode::KeyP) || pad_toggle {
         open.0 = !open.0;
     }
@@ -805,7 +928,7 @@ fn settings_panel_update(
         return;
     }
     for (which, mut text) in values.iter_mut() {
-        text.0 = match which.0 {
+        let s = match which.0 {
             SettingsAction::SensitivityUp | SettingsAction::SensitivityDown => {
                 format!("{:.0}%", settings.mouse_sensitivity * 100.0)
             }
@@ -813,6 +936,9 @@ fn settings_panel_update(
                 format!("{:.0}%", settings.zoom_sensitivity * 100.0)
             }
             SettingsAction::InvertY => bool_str(settings.invert_y),
+            SettingsAction::ResolutionUp | SettingsAction::ResolutionDown => {
+                ["Low", "Medium", "High"][settings.resolution.min(2) as usize].to_string()
+            }
             SettingsAction::Ssao => bool_str(settings.ssao),
             SettingsAction::Shadows => bool_str(settings.shadows),
             SettingsAction::MasterUp | SettingsAction::MasterDown => {
@@ -822,6 +948,9 @@ fn settings_panel_update(
             SettingsAction::SfxUp | SettingsAction::SfxDown => volume_str(audio.sfx),
             SettingsAction::Close => String::new(),
         };
+        if text.0 != s {
+            text.0 = s;
+        }
     }
 }
 
@@ -848,10 +977,15 @@ fn update_hud(
     // damage vignette: flash on hit, exponential fade out
     if let Ok(mut bg) = vignette.single_mut() {
         let a = game.vignette * 0.45;
-        bg.0.set_alpha(a);
+        if (bg.0.alpha() - a).abs() > f32::EPSILON {
+            bg.0.set_alpha(a);
+        }
     }
+    // write strings/colors only when they actually changed — identical writes
+    // would still trip Bevy's change detection and force a UI relayout /
+    // style-recompute every frame (measurable on wasm)
     for (kind, mut text) in texts.iter_mut() {
-        text.0 = match kind {
+        let s = match kind {
             HudText::Emeralds => format!("{} emeralds", game.emeralds),
             HudText::Wave => format!("Wave {}", game.wave),
             HudText::Hp => format!("Base: {}/{}", game.base_hp.max(0), game.max_base_hp),
@@ -867,17 +1001,23 @@ fn update_hud(
                 }
             }
         };
+        if text.0 != s {
+            text.0 = s;
+        }
     }
     for (btn, mut bg) in buttons.iter_mut() {
         let is_selected = selected.0 == Some(btn.0);
         let affordable = game.emeralds >= btn.0.stats().0;
-        *bg = if is_selected {
+        let want = if is_selected {
             BackgroundColor(Color::srgba(0.35, 0.6, 0.35, 0.95))
         } else if affordable {
             BackgroundColor(Color::srgba(0.2, 0.3, 0.45, 0.9))
         } else {
             BackgroundColor(Color::srgba(0.25, 0.2, 0.2, 0.9))
         };
+        if bg.0 != want.0 {
+            *bg = want;
+        }
     }
 }
 
@@ -885,37 +1025,81 @@ fn tower_panel_update(
     game: Res<Game>,
     selected: Res<SelectedTowerEntity>,
     action: Res<PanelAction>,
-    mut towers: Query<(&Tower, &Transform)>,
+    mut towers: Query<(&Tower, &Transform, Option<&crate::resources::Upgrading>)>,
     mut panel: Single<&mut Visibility, (With<TowerPanel>, Without<GameOverPanel>)>,
     mut name: Single<&mut Text, (With<PanelNameText>, Without<PanelStatsText>)>,
     mut stats: Single<&mut Text, (With<PanelStatsText>, Without<PanelNameText>)>,
-    mut up_btn: Query<&mut BackgroundColor, (With<UpgradeButton>, Without<SellButton>)>,
+    mut up_btn: Query<&mut BackgroundColor, (With<UpgradeButton>, Without<SellButton>, Without<RepairButton>)>,
+    mut repair_btn: Query<&mut BackgroundColor, (With<RepairButton>, Without<UpgradeButton>)>,
+    mut repair_vis: Query<&mut Visibility, (With<RepairButton>, Without<UpgradeButton>, Without<TowerPanel>)>,
 ) {
     let _ = action;
 
     match selected.0 {
         Some(e) => {
-            if let Ok((tower, _tf)) = towers.get_mut(e) {
+            if let Ok((tower, _tf, upgrading)) = towers.get_mut(e) {
                 **panel = Visibility::Visible;
-                name.0 = format!("{} — Level {}", tower.kind.name(), tower.level);
-                if tower.level >= 3 {
-                    stats.0 = "MAX level".to_string();
+                let damaged = tower.hp < tower.max_hp;
+                // build strings first, write only on change (no per-frame relayout)
+                let want_name = format!(
+                    "{} — Level {}{}",
+                    tower.kind.name(),
+                    tower.level,
+                    if damaged {
+                        format!("  ⚠ {:.0}/{:.0} HP", tower.hp.max(0.0), tower.max_hp)
+                    } else {
+                        String::new()
+                    }
+                );
+                let want_stats = if let Some(up) = upgrading {
+                    format!("UPGRADING… {:.1}s (cannot shoot)", up.timer.remaining_secs())
+                } else if tower.level >= 3 {
+                    "MAX level".to_string()
                 } else {
                     let cost = tower.kind.upgrade_cost(tower.level + 1);
-                    stats.0 = format!(
+                    format!(
                         "DMG {:.0} → {:.0} · upg {} em",
                         tower.kind.scaled(tower.level).3,
                         tower.kind.scaled(tower.level + 1).3,
                         cost
-                    );
+                    )
+                };
+                if name.0 != want_name {
+                    name.0 = want_name;
                 }
-                let can = tower.level < 3 && game.emeralds >= tower.kind.upgrade_cost(tower.level + 1);
+                if stats.0 != want_stats {
+                    stats.0 = want_stats;
+                }
+                let can = tower.level < 3
+                    && upgrading.is_none()
+                    && game.emeralds >= tower.kind.upgrade_cost(tower.level + 1);
+                let want_up = if can {
+                    BackgroundColor(Color::srgba(0.2, 0.5, 0.3, 0.9))
+                } else {
+                    BackgroundColor(Color::srgba(0.3, 0.3, 0.3, 0.9))
+                };
                 for mut bg in up_btn.iter_mut() {
-                    *bg = if can {
-                        BackgroundColor(Color::srgba(0.2, 0.5, 0.3, 0.9))
-                    } else {
-                        BackgroundColor(Color::srgba(0.3, 0.3, 0.3, 0.9))
-                    };
+                    if bg.0 != want_up.0 {
+                        *bg = want_up;
+                    }
+                }
+                // repair button only shows for damaged towers
+                let show_repair = damaged;
+                for mut v in repair_vis.iter_mut() {
+                    let want = if show_repair { Visibility::Inherited } else { Visibility::Hidden };
+                    if *v != want {
+                        *v = want;
+                    }
+                }
+                let want_repair = if game.emeralds >= 25 {
+                    BackgroundColor(Color::srgba(0.25, 0.4, 0.55, 0.9))
+                } else {
+                    BackgroundColor(Color::srgba(0.3, 0.3, 0.3, 0.9))
+                };
+                for mut bg in repair_btn.iter_mut() {
+                    if bg.0 != want_repair.0 {
+                        *bg = want_repair;
+                    }
                 }
             } else {
                 **panel = Visibility::Hidden;
@@ -933,6 +1117,30 @@ fn game_over_overlay(game: Res<Game>, mut panel: Single<&mut Visibility, With<Ga
     };
 }
 
+/// Live FPS readout: rolling average over ~0.5 s, written only on change
+/// (cheap on wasm, and gives us hard numbers for fullscreen perf issues).
+fn fps_counter(
+    time: Res<Time>,
+    mut frames: Local<u32>,
+    mut acc: Local<f32>,
+    mut text: Single<&mut Text, With<FpsText>>,
+) {
+    *frames += 1;
+    *acc += time.delta_secs();
+    if *acc < 0.5 {
+        return;
+    }
+    let fps = *frames as f32 / *acc;
+    let want = format!("{fps:.0} fps ({:.1} ms)", 1000.0 / fps.max(0.1));
+    *frames = 0;
+    *acc = 0.0;
+    if text.0 != want {
+        text.0 = want;
+    }
+    // hard numbers in the log — this is how we profile perf issues
+    bevy::log::info!("perf: {fps:.1} fps ({:.1} ms)", 1000.0 / fps.max(0.1));
+}
+
 /// Decay the damage vignette; the HUD reads `game.vignette` for alpha.
 fn vignette_decay(mut game: ResMut<Game>, time: Res<Time>) {
     if game.vignette > 0.0 {
@@ -946,8 +1154,12 @@ fn vignette_decay(mut game: ResMut<Game>, time: Res<Time>) {
 fn hud_visibility(
     state: Res<State<crate::menu::GameState>>,
     mut vis: Query<&mut Visibility, With<HudVisible>>,
+    // the tower panel owns its visibility via tower_panel_update in-game, but
+    // must still hide when the menu is up
+    mut panel: Query<&mut Visibility, (With<TowerPanel>, Without<HudVisible>)>,
 ) {
-    let want = if matches!(state.get(), crate::menu::GameState::InGame) {
+    let in_game = matches!(state.get(), crate::menu::GameState::InGame);
+    let want = if in_game {
         Visibility::Inherited
     } else {
         Visibility::Hidden
@@ -955,6 +1167,13 @@ fn hud_visibility(
     for mut v in vis.iter_mut() {
         if *v != want {
             *v = want;
+        }
+    }
+    if !in_game {
+        for mut v in panel.iter_mut() {
+            if *v != Visibility::Hidden {
+                *v = Visibility::Hidden;
+            }
         }
     }
 }
@@ -981,6 +1200,7 @@ impl Plugin for UiPlugin {
                     sync_ui_blocked,
                     vignette_decay,
                     hud_visibility,
+                    fps_counter,
                 ),
             );
     }

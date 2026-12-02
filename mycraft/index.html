@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mycraft Defense</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #0b1a26;
+        }
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            /* we render at CSS pixels (scale_factor_override 1) — on Retina
+               the compositor stretches 2x; pixelated keeps the voxel look
+               crisp instead of blurry */
+            image-rendering: pixelated;
+        }
+        /* Loading screen: the wasm bundle is large (~25-50 MB) — show a proper
+           loading state instead of a dark void until Bevy's canvas is up. */
+        #loader {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 14px;
+            color: #7ce0a8;
+            font-family: "Courier New", monospace;
+            background: #0b1a26;
+            z-index: 10;
+            transition: opacity 0.4s;
+        }
+        #loader h1 {
+            margin: 0;
+            font-size: 34px;
+            letter-spacing: 4px;
+            color: #cfe8ff;
+            text-shadow: 0 0 18px rgba(124, 224, 168, 0.6);
+        }
+        #loader .bar {
+            width: 240px;
+            height: 10px;
+            border: 2px solid #2c5a45;
+            border-radius: 6px;
+            overflow: hidden;
+        }
+        #loader .fill {
+            width: 40%;
+            height: 100%;
+            background: #57c487;
+            border-radius: 6px;
+            animation: slide 1.1s ease-in-out infinite;
+        }
+        @keyframes slide {
+            0% { transform: translateX(-100%); }
+            100% { transform: translateX(320%); }
+        }
+        #loader p { margin: 0; font-size: 13px; color: #5a7d8f; }
+    </style>
+</head>
+<body>
+    <div id="loader">
+        <h1>MYCRAFT DEFENSE</h1>
+        <div class="bar"><div class="fill"></div></div>
+        <p>loading world… (downloading the game, first load takes a moment)</p>
+    </div>
+    <script>
+        // hide the loader as soon as Bevy's canvas exists (wasm is booted)
+        const check = () => {
+            const c = document.querySelector('canvas');
+            if (c) {
+                const loader = document.getElementById('loader');
+                if (loader) {
+                    loader.style.opacity = '0';
+                    setTimeout(() => loader.remove(), 450);
+                }
+                return;
+            }
+            requestAnimationFrame(check);
+        };
+        check();
+    </script>
+    <!-- browser glue (audio + pointer capture) — plain script, loaded before wasm -->
+    <script src="mycraft-web.js"></script>
+    <!-- WASM app (Trunk runs wasm-bindgen + bundles the loader) -->
+    <link data-trunk rel="rust" href="Cargo.toml" />
+    <!-- browser glue needs to land in dist/ too -->
+    <link data-trunk rel="copy-file" href="mycraft-web.js" />
+    <!-- game assets: sounds, shaders, music — served under /assets -->
+    <link data-trunk rel="copy-dir" href="assets" />
+</body>
+</html>

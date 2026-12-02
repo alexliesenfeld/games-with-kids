@@ -16,6 +16,15 @@ pub const SPAWN_TILE: (i32, i32) = (4, 12);
 /// How close the player must be to a tile to build on it.
 pub const REACH: f32 = 5.5;
 const MOVE_SPEED: f32 = 5.5;
+/// Every key that walks Steve (Q/E alias A/D).
+const MOVE_KEYS: [KeyCode; 6] = [
+    KeyCode::KeyW,
+    KeyCode::KeyA,
+    KeyCode::KeyS,
+    KeyCode::KeyD,
+    KeyCode::KeyQ,
+    KeyCode::KeyE,
+];
 const JUMP_V: f32 = 5.5;
 
 struct Palette {
@@ -95,14 +104,18 @@ fn spawn_player(
     };
 
     let p = world::tile_to_world(SPAWN_TILE.0, SPAWN_TILE.1);
-    let leg_h = 0.55;
-    let body_h = 0.55;
-    let head_s = 0.42;
+    // Minecraft pixel proportions (same 0.044 px unit as the mobs): 12 px
+    // legs, 8×12×4 px torso, 4 px limbs, 8 px head — 32 px ≈ 1.4 units
+    let px = crate::mobs::PX;
+    let leg_h = 12.0 * px;
+    let body_h = 12.0 * px;
+    let limb = 4.0 * px;
+    let head_s = 8.0 * px;
     let head_y = leg_h + body_h + head_s / 2.0;
 
     commands
         .spawn((
-            Transform::from_xyz(p.x, 0.0, p.y).with_scale(Vec3::splat(0.9)),
+            Transform::from_xyz(p.x, 0.0, p.y),
             Visibility::default(),
             Player {
                 vy: 0.0,
@@ -117,46 +130,53 @@ fn spawn_player(
                     &mut body,
                     &pal,
                     &pal.pants,
-                    Vec3::new(side * 0.13, leg_h, 0.0),
+                    Vec3::new(side * 2.0 * px, leg_h, 0.0),
                     leg_h,
-                    0.24,
+                    limb,
                     Limb {
                         phase: i as f32 * std::f32::consts::PI,
                         amp: 0.6,
                         base_x: 0.0,
                         base_z: 0.0,
                     },
-                    Some((&pal.shoe, Vec3::new(0.0, -leg_h + 0.07, -0.03), Vec3::new(0.26, 0.14, 0.32))),
+                    // shoe: a clear 1 cm shell around the pants (a 2% margin
+                    // z-fought with the leg and flickered)
+                    Some((&pal.shoe, Vec3::new(0.0, -leg_h + 1.5 * px - 0.004, 0.3 * px + 0.005), Vec3::new(limb + 0.02, 3.0 * px, limb + 0.03))),
                 );
             }
             // ---- torso: cyan shirt ----
-            cube_at(&mut body, &pal, &pal.shirt, Vec3::new(0.0, leg_h + body_h / 2.0, 0.0), Vec3::new(0.5, body_h, 0.28));
-            // ---- arms (skin, swinging) ----
+            cube_at(&mut body, &pal, &pal.shirt, Vec3::new(0.0, leg_h + body_h / 2.0, 0.0), Vec3::new(8.0 * px, body_h, 4.0 * px));
+            // ---- arms (skin, swinging), right outside the torso ----
             for (i, side) in [-1.0, 1.0].into_iter().enumerate() {
                 limb_at(
                     &mut body,
                     &pal,
                     &pal.skin,
-                    Vec3::new(side * 0.36, leg_h + body_h - 0.04, 0.0),
-                    0.5,
-                    0.22,
+                    Vec3::new(side * 6.0 * px, leg_h + body_h - px, 0.0),
+                    body_h,
+                    limb,
                     Limb {
                         phase: i as f32 * std::f32::consts::PI,
                         amp: 0.5,
                         base_x: 0.0,
                         base_z: 0.0,
                     },
-                    None,
+                    // cyan short sleeve over the shoulder: a clear 1 cm shell
+                    // around the arm, top raised above the arm's top face (it
+                    // used to share that face and sit 3 mm off the sides →
+                    // skin and shirt z-fought, flickering at the shoulders)
+                    Some((&pal.shirt, Vec3::new(0.0, -2.0 * px, 0.0), Vec3::new(limb + 0.02, 4.0 * px + 0.01, limb + 0.02))),
                 );
             }
-            // ---- head: skin cube with hair cap and face ----
+            // ---- head: skin cube with hair cap + back hair, eyes, mouth ----
             cube_at(&mut body, &pal, &pal.skin, Vec3::new(0.0, head_y, 0.0), Vec3::splat(head_s));
-            cube_at(&mut body, &pal, &pal.hair, Vec3::new(0.0, head_y + head_s * 0.42, 0.0), Vec3::new(head_s * 1.04, head_s * 0.2, head_s * 1.04));
+            cube_at(&mut body, &pal, &pal.hair, Vec3::new(0.0, head_y + head_s / 2.0 - px, 0.0), Vec3::new(head_s * 1.04, 2.0 * px + 0.01, head_s * 1.04));
+            cube_at(&mut body, &pal, &pal.hair, Vec3::new(0.0, head_y + px, -head_s / 2.0 + px), Vec3::new(head_s * 1.04, 6.0 * px, 2.0 * px + 0.01));
             for side in [-1.0, 1.0] {
-                cube_at(&mut body, &pal, &pal.eye_white, Vec3::new(side * 0.09, head_y + 0.02, head_s / 2.0 + 0.02), Vec3::new(0.1, 0.09, 0.03));
-                cube_at(&mut body, &pal, &pal.eye_blue, Vec3::new(side * 0.12, head_y + 0.02, head_s / 2.0 + 0.035), Vec3::new(0.05, 0.09, 0.03));
+                cube_at(&mut body, &pal, &pal.eye_white, Vec3::new(side * 2.0 * px, head_y, head_s / 2.0 + 0.004), Vec3::new(2.0 * px, px, 0.008));
+                cube_at(&mut body, &pal, &pal.eye_blue, Vec3::new(side * 1.5 * px, head_y, head_s / 2.0 + 0.008), Vec3::new(px, px, 0.008));
             }
-            cube_at(&mut body, &pal, &pal.nose, Vec3::new(0.0, head_y - 0.05, head_s / 2.0 + 0.025), Vec3::new(0.06, 0.07, 0.04));
+            cube_at(&mut body, &pal, &pal.nose, Vec3::new(0.0, head_y - 2.0 * px, head_s / 2.0 + 0.004), Vec3::new(4.0 * px, px, 0.008));
         });
 }
 
@@ -178,10 +198,11 @@ fn player_movement(
     if keys.pressed(KeyCode::KeyS) {
         input -= Vec2::Y;
     }
-    if keys.pressed(KeyCode::KeyA) {
+    // Q/E are aliases for A/D (strafe left/right)
+    if keys.any_pressed([KeyCode::KeyA, KeyCode::KeyQ]) {
         input -= Vec2::X;
     }
-    if keys.pressed(KeyCode::KeyD) {
+    if keys.any_pressed([KeyCode::KeyD, KeyCode::KeyE]) {
         input += Vec2::X;
     }
     // gamepad left stick (deadzone applied so resting sticks don't drift)
@@ -205,9 +226,10 @@ fn player_movement(
         let dir = (fwd * input.y + right * input.x).normalize();
         tf.translation.x += dir.x * MOVE_SPEED * mag * time.delta_secs();
         tf.translation.z += dir.y * MOVE_SPEED * mag * time.delta_secs();
-        // face movement direction
+        // face movement direction — eased, not snapped (snappy look, no twitch)
         let angle = dir.y.atan2(dir.x);
-        tf.rotation = Quat::from_rotation_y(-angle + std::f32::consts::FRAC_PI_2);
+        let want = Quat::from_rotation_y(-angle + std::f32::consts::FRAC_PI_2);
+        tf.rotation = tf.rotation.slerp(want, (14.0 * time.delta_secs()).min(1.0));
     }
 
     // jump
@@ -241,7 +263,7 @@ fn player_footsteps(
     lib: Res<crate::audio::SoundLibrary>,
     mut step_timer: ResMut<FootstepTimer>,
 ) {
-    let mut moving = keys.any_pressed([KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD]);
+    let mut moving = keys.any_pressed(MOVE_KEYS);
     for pad in gamepads.iter() {
         if let Some(x) = pad.get(GamepadAxis::LeftStickX) {
             if x.abs() > 0.25 {
@@ -290,7 +312,7 @@ fn player_limb_animation(
     player: Query<(&Children, &Player), With<Player>>,
     mut limbs: Query<(&Limb, &mut Transform)>,
 ) {
-    let mut moving = keys.any_pressed([KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD]);
+    let mut moving = keys.any_pressed(MOVE_KEYS);
     for pad in gamepads.iter() {
         if let Some(x) = pad.get(GamepadAxis::LeftStickX) {
             if x.abs() > 0.25 {

@@ -34,14 +34,24 @@ impl Default for WaveState {
 }
 
 /// Which mobs attack in wave `n`. Gets nastier over time.
+/// Playtest decision: real (exploding, green) creepers are rare — at most 1–2
+/// per wave from wave 4 on — everything else is zombies/skeletons/spiders.
 fn build_wave(n: u32) -> Vec<MobKind> {
     let count = 4 + n * 2;
     let mut kinds = Vec::new();
     for i in 0..count {
         let kind = if n >= 6 && i % 9 == 8 {
             MobKind::Enderman
-        } else if n >= 4 && i % 5 == 4 {
-            MobKind::Creeper
+        } else if n >= 6 && i == 0 {
+            // one healer per wave from wave 6 — she keeps the others alive,
+            // so she becomes a priority target
+            MobKind::Witch
+        } else if n >= 5 && i % 11 == 10 {
+            // tanky armored bruiser
+            MobKind::WitherSkeleton
+        } else if n >= 3 && i % 7 == 6 {
+            // splits into two fast slimelets on death
+            MobKind::Slime
         } else if n >= 3 && i % 3 == 2 {
             MobKind::Spider
         } else if n >= 2 && i % 2 == 1 {
@@ -50,6 +60,11 @@ fn build_wave(n: u32) -> Vec<MobKind> {
             MobKind::Zombie
         };
         kinds.push(kind);
+    }
+    // max 1–2 real creepers per wave (they explode and wreck towers)
+    let creepers = if n >= 8 { 2 } else if n >= 4 { 1 } else { 0 };
+    for _ in 0..creepers {
+        kinds.push(MobKind::Creeper);
     }
     if n % 5 == 0 {
         kinds.push(MobKind::BossZombie); // boss every 5th wave!
@@ -63,6 +78,8 @@ fn wave_system(
     mut commands: Commands,
     time: Res<Time>,
     cube: Res<CubeMesh>,
+    textures: Res<crate::textures::Textures>,
+    hearts: Res<crate::textures::HeartMats>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     lib: Res<crate::audio::SoundLibrary>,
     mut game: ResMut<Game>,
@@ -97,7 +114,7 @@ fn wave_system(
                     let lane = state.next_lane;
                     state.next_lane = (state.next_lane + 1) % waypoints.0.len();
                     let wp = waypoints.0[lane][0];
-                    spawn_mob(&mut commands, kind, lane, wp, &cube, &mut materials);
+                    spawn_mob(&mut commands, kind, lane, wp, &cube, &textures, &hearts, &mut materials);
                     crate::audio::play_at(&mut commands, &lib.mob_spawn, wp, 0.5, 1.0);
                 }
             }
@@ -148,7 +165,34 @@ fn game_over(
         }
         *game = Game::default();
         *state = WaveState::default();
-        selected.0 = Some(crate::towers::TowerKind::Archer);
+        selected.0 = None;
+    }
+}
+
+/// Low base HP: a tense heartbeat thud so the player feels the danger.
+fn low_hp_heartbeat(
+    mut commands: Commands,
+    time: Res<Time>,
+    game: Res<Game>,
+    lib: Res<crate::audio::SoundLibrary>,
+    mut timer: ResMut<HeartbeatTimer>,
+) {
+    if game.game_over || game.base_hp > 5 || game.base_hp <= 0 {
+        timer.0.reset();
+        return;
+    }
+    timer.0.tick(time.delta());
+    if timer.0.just_finished() {
+        crate::audio::play(&mut commands, &lib.base_hit, 0.4, 0.55);
+    }
+}
+
+#[derive(Resource)]
+struct HeartbeatTimer(Timer);
+
+impl Default for HeartbeatTimer {
+    fn default() -> Self {
+        Self(Timer::from_seconds(1.1, TimerMode::Repeating))
     }
 }
 
@@ -157,9 +201,11 @@ pub struct WavePlugin;
 impl Plugin for WavePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WaveState>()
+            .init_resource::<HeartbeatTimer>()
             .add_systems(
                 Update,
-                (wave_system, game_over).run_if(in_state(crate::menu::GameState::InGame)),
+                (wave_system, game_over, low_hp_heartbeat)
+                    .run_if(in_state(crate::menu::GameState::InGame)),
             );
     }
 }
