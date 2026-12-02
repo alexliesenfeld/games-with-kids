@@ -1,4 +1,9 @@
 # Trunk build config.
+[build]
+# Relative asset URLs so the built game works under any subpath
+# (e.g. /games-with-kids/mycraft/dist/) and on GitHub Pages.
+public_url = "./"
+
 # post-build: the source_packs jingles (33 unused Kenney takes, ~7 MB) are
 # never referenced by the SoundLibrary — keep them out of the web bundle.
 [[hooks]]
