@@ -450,7 +450,7 @@ fn showcase(
         // leave a gap in the middle of the row for Steve
         let x = if n < 5 { -7.0 + n as f32 * 1.4 } else { 1.6 + (n - 5) as f32 * 1.45 };
         let pos = Vec3::new(x, 0.0, 2.0);
-        let e = mobs::spawn_mob(&mut commands, kind, 0, pos, &cube, &textures, &hearts, &mut materials);
+        let e = mobs::spawn_mob(&mut commands, kind, 0, pos, 1, &cube, &textures, &hearts, &mut materials);
         commands.entity(e).insert(resources::PathIdx(0));
     }
 }

@@ -294,7 +294,6 @@ pub struct BuildPop(pub Timer);
 #[derive(Component)]
 pub struct Teleport {
     pub timer: Timer,
-    pub left: u8,
 }
 
 /// A tower built by the player. `hp` is damaged by creeper blasts; Steve can

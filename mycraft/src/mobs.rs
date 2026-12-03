@@ -200,12 +200,16 @@ pub fn spawn_mob(
     kind: MobKind,
     lane: usize,
     pos: Vec3,
+    wave: u32,
     cube: &CubeMesh,
     textures: &Textures,
     hearts: &HeartMats,
     materials: &mut Assets<StandardMaterial>,
 ) -> Entity {
     let (hp, speed, reward, damage, scale) = kind.stats();
+    // every wave the mobs get a little stronger: +5% hp per wave
+    // (wave 1 is the base stats)
+    let hp = hp * (1.0 + 0.05 * wave.saturating_sub(1) as f32);
     let (body_col, head_col) = kind.colors();
     let mut rng = rand::rng();
 
@@ -489,11 +493,11 @@ pub fn spawn_mob(
     // spawn poof so arrivals read clearly
     crate::fx::poof(commands, pos, head_col, cube, materials, 6, 1.8, 0.16);
 
-    // Endermen get their signature blink — at most two per enderman.
+    // Endermen blink periodically — walking the lane in between, blinking
+    // every few seconds, so they alternate teleport / running.
     if kind == MobKind::Enderman {
         commands.entity(e).insert(Teleport {
-            timer: Timer::from_seconds(4.5, TimerMode::Repeating),
-            left: 2,
+            timer: Timer::from_seconds(4.5, TimerMode::Once),
         });
     }
 
@@ -634,20 +638,6 @@ fn mob_movement(
             continue;
         }
 
-        // endermen don't walk — they hover just above the ground and blink
-        // to random spots ahead (handled in enderman_teleport)
-        if mob.kind == MobKind::Enderman {
-            // (the hover height is built into the model)
-            vel.0 = Vec3::ZERO;
-            tf.translation.y = (time.elapsed_secs() * 2.2 + offset.0 * 10.0).sin() * 0.07;
-            let dir = (flat_target - flat_pos).normalize_or_zero();
-            if dir.length_squared() > 0.0001 && speed > 0.0 {
-                let angle = dir.y.atan2(dir.x);
-                tf.rotation = Quat::from_rotation_y(-angle + std::f32::consts::FRAC_PI_2);
-            }
-            continue;
-        }
-
         // walk with a personal lateral offset (spiders weave side to side)
         let dir = (flat_target - flat_pos).normalize();
         let perp = Vec2::new(-dir.y, dir.x);
@@ -782,7 +772,8 @@ fn limb_animation(
     }
 }
 
-/// Endermen blink two waypoints forward in a burst of purple light.
+/// Endermen blink forward a few tiles in a burst of purple light, alternating
+/// tempo between blinking and walking.
 fn enderman_teleport(
     mut commands: Commands,
     time: Res<Time>,
@@ -790,6 +781,7 @@ fn enderman_teleport(
     cube: Res<CubeMesh>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     lib: Res<crate::audio::SoundLibrary>,
+    game: Res<Game>,
     mut mobs: Query<(Entity, &Mob, &LaneId, &mut Transform, &mut PathIdx, &mut Teleport), Without<Dying>>,
 ) {
     for (entity, mob, lane, mut tf, mut idx, mut tp) in mobs.iter_mut() {
@@ -801,33 +793,48 @@ fn enderman_teleport(
             crate::fx::poof(&mut commands, tf.translation, purple, &cube, &mut materials, 10, 2.4, 0.22);
             crate::fx::light_flash(&mut commands, tf.translation + Vec3::Y * 0.8, Color::srgb(0.7, 0.3, 1.0), 9000.0, 7.0, 0.25);
             crate::audio::play_at(&mut commands, &lib.enderman_teleport, tf.translation, 0.6, 1.0);
-            let lane_len = waypoints.0[lane.0 % waypoints.0.len()].len();
-            // blink forward along the lane's own road tiles only — a short
-            // single-tile hop (bigger hops skipped past towers: "teleports
-            // everywhere"), and randomize the next blink delay so the
-            // teleports feel erratic, not clockwork
-            let jump = 1;
-            idx.0 = (idx.0 + jump).min(lane_len - 1);
-            tp.left -= 1;
-            if tp.left == 0 {
-                // blink budget spent — from here on it walks like everyone else
-                commands.entity(entity).remove::<Teleport>();
-            } else {
-                tp.timer = Timer::from_seconds(rand::rng().random_range(2.5..5.0), TimerMode::Once);
+            let lane_wp = &waypoints.0[lane.0 % waypoints.0.len()];
+            let lane_len = lane_wp.len();
+            // blink forward along the lane's own road tiles by a FIXED small
+            // distance (~1/3 of a waypoint hop), and randomize the next blink
+            // delay so the teleports feel erratic, not clockwork.
+            // every wave, the blink distance grows by 1%
+            let hop_tiles = 3.5 * (1.0 + 0.01 * game.wave.saturating_sub(1) as f32);
+            let mut remaining = hop_tiles;
+            let mut wp_i = idx.0.min(lane_len - 1);
+            let mut pos = Vec2::new(tf.translation.x, tf.translation.z);
+            loop {
+                if wp_i >= lane_len {
+                    break;
+                }
+                let target = Vec2::new(lane_wp[wp_i].x, lane_wp[wp_i].z);
+                let d = target.distance(pos);
+                if d <= remaining {
+                    // pass this waypoint, head for the next
+                    remaining -= d;
+                    pos = target;
+                    wp_i += 1;
+                    continue;
+                }
+                pos += (target - pos).normalize() * remaining;
+                break;
             }
-            if let Some(wp) = waypoints.0[lane.0 % waypoints.0.len()].get(idx.0) {
-                crate::fx::poof(&mut commands, *wp, purple, &cube, &mut materials, 10, 2.4, 0.22);
-                crate::fx::light_flash(&mut commands, *wp + Vec3::Y * 0.8, Color::srgb(0.7, 0.3, 1.0), 9000.0, 7.0, 0.25);
-                crate::audio::play_at(&mut commands, &lib.enderman_teleport, *wp, 0.6, 1.15);
-                // the blink actually moves the mob to the new spot (it hovers)
-                tf.translation.x = wp.x;
-                tf.translation.z = wp.z;
-                tf.translation.y = 0.0;
-                // blink re-pop: the mob "re-materializes"
-                commands
-                    .entity(entity)
-                    .try_insert(SpawnPop(Timer::from_seconds(0.22, TimerMode::Once)));
-            }
+            idx.0 = wp_i.min(lane_len - 1);
+            let landing = Vec3::new(pos.x, 0.0, pos.y);
+            // blink again every few seconds — the enderman alternates
+            // teleport / running / teleport / running
+            tp.timer = Timer::from_seconds(rand::rng().random_range(2.5..5.0), TimerMode::Once);
+            crate::fx::poof(&mut commands, landing, purple, &cube, &mut materials, 10, 2.4, 0.22);
+            crate::fx::light_flash(&mut commands, landing + Vec3::Y * 0.8, Color::srgb(0.7, 0.3, 1.0), 9000.0, 7.0, 0.25);
+            crate::audio::play_at(&mut commands, &lib.enderman_teleport, landing, 0.6, 1.15);
+            // the blink actually moves the mob to the new spot (it hovers)
+            tf.translation.x = pos.x;
+            tf.translation.z = pos.y;
+            tf.translation.y = 0.0;
+            // blink re-pop: the mob "re-materializes"
+            commands
+                .entity(entity)
+                .try_insert(SpawnPop(Timer::from_seconds(0.22, TimerMode::Once)));
         }
     }
 }
@@ -942,6 +949,7 @@ fn mob_death(
                         MobKind::Slimelet,
                         lane.0,
                         tf.translation + Vec3::new(side * 0.35, 0.0, side * 0.2),
+                        game.wave,
                         &cube,
                         &textures,
                         &hearts,

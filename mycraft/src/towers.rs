@@ -1499,11 +1499,28 @@ fn tower_targeting(
         if keep {
             continue;
         }
-        tower.target = mobs
+        // mobs in range, most urgent (closest to the base) first
+        let mut in_range: Vec<(Entity, f32)> = mobs
             .iter()
             .filter(|(_, m_tf, _)| flat_dist(m_tf.translation(), tp) <= range)
-            .min_by(|a, b| a.2.0.total_cmp(&b.2.0))
-            .map(|(e, _, _)| e);
+            .map(|(e, _, p)| (e, p.0))
+            .collect();
+        if in_range.is_empty() {
+            tower.target = None;
+            continue;
+        }
+        in_range.sort_by(|a, b| a.1.total_cmp(&b.1));
+        tower.target = Some(if tower.kind == TowerKind::SnowGolem && in_range.len() > 1 {
+            // snow towers spread across the urgent mobs — a row of frozen
+            // golems covering the same street shouldn't all fire at one mob.
+            // Deterministic per tower position, so nearby snow towers land on
+            // different targets while a tower's choice stays stable.
+            let h = tp.x.to_bits() as u64 ^ (tp.z.to_bits() as u64).rotate_left(17);
+            let pick = (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize % in_range.len();
+            in_range[pick].0
+        } else {
+            in_range[0].0
+        });
     }
 }
 

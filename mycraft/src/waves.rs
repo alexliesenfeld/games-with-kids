@@ -114,7 +114,7 @@ fn wave_system(
                     let lane = state.next_lane;
                     state.next_lane = (state.next_lane + 1) % waypoints.0.len();
                     let wp = waypoints.0[lane][0];
-                    spawn_mob(&mut commands, kind, lane, wp, &cube, &textures, &hearts, &mut materials);
+                    spawn_mob(&mut commands, kind, lane, wp, game.wave, &cube, &textures, &hearts, &mut materials);
                     // no per-mob sound — the wave-start jingle is the only
                     // "enemies incoming" warning (per-mob got spammy)
                 }
