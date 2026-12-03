@@ -16,9 +16,17 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     #[wasm_bindgen(js_namespace = window)]
     fn setupRightDragCapture();
+
+    #[wasm_bindgen(js_namespace = window)]
+    fn setFullscreen(on: bool);
 }
 
 /// Install once at startup (wasm only).
 pub fn setup() {
     setupRightDragCapture();
+}
+
+/// Enter/leave browser fullscreen (mycraft-web.js `setFullscreen`).
+pub fn set_fullscreen(on: bool) {
+    setFullscreen(on);
 }

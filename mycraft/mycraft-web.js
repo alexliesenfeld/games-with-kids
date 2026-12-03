@@ -64,4 +64,16 @@
         };
         install();
     };
+
+    // ---- fullscreen (menu checkbox + F key; Safari via prefixes) ----
+    window.setFullscreen = function (on) {
+        var d = document;
+        var active = !!(d.fullscreenElement || d.webkitFullscreenElement);
+        if (on && !active) {
+            var el = d.documentElement;
+            (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
+        } else if (!on && active) {
+            (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+        }
+    };
 })();

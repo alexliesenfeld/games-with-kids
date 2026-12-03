@@ -19,6 +19,7 @@ mod world;
 use bevy::prelude::*;
 use crate::player::Player;
 use crate::resources::CubeMesh;
+use crate::resources::FullscreenPref;
 use crate::textures::BlockMats;
 use crate::towers::{TowerKind, spawn_tower};
 
@@ -122,6 +123,54 @@ fn screenshot_key(
     }
 }
 
+/// Apply the fullscreen preference. On the web this calls the Fullscreen API
+/// directly — must run inside the click/key gesture (Safari requires user
+/// activation). On desktop the window-mode sync system picks up the pref.
+pub fn apply_fullscreen(on: bool) {
+    #[cfg(target_family = "wasm")]
+    web_input::set_fullscreen(on);
+}
+
+/// F toggles fullscreen; the pref drives the menu checkbox state.
+#[cfg(target_family = "wasm")]
+fn fullscreen_key(keys: Res<ButtonInput<KeyCode>>, mut pref: ResMut<FullscreenPref>) {
+    if keys.just_pressed(KeyCode::KeyF) {
+        pref.0 = !pref.0;
+        apply_fullscreen(pref.0);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn fullscreen_key(keys: Res<ButtonInput<KeyCode>>, mut pref: ResMut<FullscreenPref>) {
+    if keys.just_pressed(KeyCode::KeyF) {
+        pref.0 = !pref.0;
+    }
+}
+
+/// Desktop: react to fullscreen pref changes (menu checkbox, F key) by
+/// toggling the window mode.
+#[cfg(not(target_family = "wasm"))]
+fn fullscreen_pref_sync(
+    pref: Res<FullscreenPref>,
+    mut window: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if !pref.is_changed() {
+        return;
+    }
+    if let Ok(mut w) = window.single_mut() {
+        w.mode = if pref.0 {
+            bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+        } else {
+            bevy::window::WindowMode::Windowed
+        };
+    }
+}
+
+/// Browser: nothing to sync — the Fullscreen API is called in the gesture
+/// handler (checkbox click / F key) where user activation is available.
+#[cfg(target_family = "wasm")]
+fn fullscreen_pref_sync() {}
+
 fn main() {
     // Browser-only startup plumbing (no-op on desktop): pointer capture on
     // right-drag so camera orbiting works outside the window without the
@@ -213,8 +262,13 @@ fn main() {
             ..default()
         })
         .insert_resource(resources::Game::default())
+        .init_resource::<resources::FullscreenPref>()
         .insert_resource(resources::Waypoints(Vec::new()))
         .add_systems(Update, screenshot_key)
+        .add_systems(Update, fullscreen_key)
+        // desktop-only helper; a no-op on wasm (fullscreen is applied in the
+        // click/key gesture handler there)
+        .add_systems(Update, fullscreen_pref_sync)
         .add_systems(Update, fps_probe)
         .add_systems(Startup, web_startup)
         .add_systems(

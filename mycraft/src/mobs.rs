@@ -489,12 +489,12 @@ pub fn spawn_mob(
     // spawn poof so arrivals read clearly
     crate::fx::poof(commands, pos, head_col, cube, materials, 6, 1.8, 0.16);
 
-    // Endermen get their signature blink.
+    // Endermen get their signature blink — at most two per enderman.
     if kind == MobKind::Enderman {
-        commands.entity(e).insert(Teleport(Timer::from_seconds(
-            4.5,
-            TimerMode::Repeating,
-        )));
+        commands.entity(e).insert(Teleport {
+            timer: Timer::from_seconds(4.5, TimerMode::Repeating),
+            left: 2,
+        });
     }
 
     e
@@ -796,17 +796,25 @@ fn enderman_teleport(
         if mob.kind != MobKind::Enderman {
             continue;
         }
-        if tp.0.tick(time.delta()).just_finished() {
+        if tp.timer.tick(time.delta()).just_finished() {
             let purple = Color::srgb(0.6, 0.2, 0.85);
             crate::fx::poof(&mut commands, tf.translation, purple, &cube, &mut materials, 10, 2.4, 0.22);
             crate::fx::light_flash(&mut commands, tf.translation + Vec3::Y * 0.8, Color::srgb(0.7, 0.3, 1.0), 9000.0, 7.0, 0.25);
             crate::audio::play_at(&mut commands, &lib.enderman_teleport, tf.translation, 0.6, 1.0);
             let lane_len = waypoints.0[lane.0 % waypoints.0.len()].len();
-            // random blink forward by 1–3 waypoints, and randomize the next
-            // blink delay so the teleports feel erratic, not clockwork
-            let jump = rand::rng().random_range(1..=3);
+            // blink forward along the lane's own road tiles only — a short
+            // single-tile hop (bigger hops skipped past towers: "teleports
+            // everywhere"), and randomize the next blink delay so the
+            // teleports feel erratic, not clockwork
+            let jump = 1;
             idx.0 = (idx.0 + jump).min(lane_len - 1);
-            tp.0 = Timer::from_seconds(rand::rng().random_range(2.5..5.0), TimerMode::Once);
+            tp.left -= 1;
+            if tp.left == 0 {
+                // blink budget spent — from here on it walks like everyone else
+                commands.entity(entity).remove::<Teleport>();
+            } else {
+                tp.timer = Timer::from_seconds(rand::rng().random_range(2.5..5.0), TimerMode::Once);
+            }
             if let Some(wp) = waypoints.0[lane.0 % waypoints.0.len()].get(idx.0) {
                 crate::fx::poof(&mut commands, *wp, purple, &cube, &mut materials, 10, 2.4, 0.22);
                 crate::fx::light_flash(&mut commands, *wp + Vec3::Y * 0.8, Color::srgb(0.7, 0.3, 1.0), 9000.0, 7.0, 0.25);
@@ -945,6 +953,8 @@ fn mob_death(
                 }
             }
             game.emeralds += mob.reward;
+            // score: tougher mobs are worth more — their full max hp in points
+            game.score += mob.max_hp as u32;
             let (c, head_col) = mob.kind.colors();
             // chunky shatter: body-colored blocks tumbling away
             crate::fx::burst(

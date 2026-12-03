@@ -1279,11 +1279,39 @@ fn build_click(
     mut pending: ResMut<PendingBuild>,
     towers: Query<(Entity, &Transform, &Tower)>,
     interactions: Query<&Interaction, With<Button>>,
+    player: Query<&Transform, With<Player>>,
+    blocked: Res<Blocked>,
+    game: Res<Game>,
+    mut move_target: ResMut<crate::player::MoveTarget>,
     lib: Res<crate::audio::SoundLibrary>,
     ui_blocked: Res<crate::ui::UiBlocked>,
+    // true while the current mouse press started a click-to-walk (steering)
+    mut drag_walk: Local<bool>,
 ) {
+    // (MoveTarget is NOT cleared here: this runs every frame, not just on
+    // clicks — a click below replaces or cancels it explicitly)
     pending.0 = None;
-    if !mouse.just_pressed(MouseButton::Left) || ui_blocked.0 {
+    if ui_blocked.0 || game.game_over {
+        return;
+    }
+    // hold-to-walk: while the button that started a walk stays down, keep
+    // retargeting to the cursor's ground point (Diablo-style steering)
+    if !mouse.pressed(MouseButton::Left) {
+        *drag_walk = false;
+        return;
+    }
+    if !mouse.just_pressed(MouseButton::Left) {
+        // mid-hold frames only steer an already-started walk — no panel, no build
+        if !*drag_walk || move_target.0.is_none() {
+            return;
+        }
+        let (camera, cam_tf) = *camera;
+        if let Some(hit) = crate::camera::cursor_ground_point(&window, camera, cam_tf) {
+            let tile = world::world_to_tile(Vec2::new(hit.x, hit.z));
+            if world::in_bounds(tile) {
+                move_target.0 = Some(Vec2::new(hit.x, hit.z));
+            }
+        }
         return;
     }
     if interactions.iter().any(|i| *i != Interaction::None) {
@@ -1304,12 +1332,26 @@ fn build_click(
         if tower_tile(tf) == tile {
             selected_entity.0 = Some(e);
             selected.0 = None;
+            move_target.0 = None;
+            *drag_walk = false;
             crate::audio::play(&mut commands, &lib.pick_tower, 0.5, 1.0);
             return;
         }
     }
     selected_entity.0 = None;
-    pending.0 = Some((tile, hit));
+    // the click means "build here" only with a picked tower, a free tile and
+    // Steve in reach — anything else just walks him to the clicked spot
+    let in_reach = player.iter().any(|pt| {
+        Vec2::new(pt.translation.x - hit.x, pt.translation.z - hit.z).length() <= REACH
+    });
+    if selected.0.is_some() && !blocked.0.contains(&tile) && in_reach {
+        pending.0 = Some((tile, hit));
+        move_target.0 = None;
+        *drag_walk = false;
+    } else {
+        move_target.0 = Some(Vec2::new(hit.x, hit.z));
+        *drag_walk = true;
+    }
 }
 
 /// Build the selected tower on the tile queued by `build_click`.
@@ -1530,6 +1572,13 @@ fn tower_aim(
     }
 }
 
+/// Shot / impact loudness: a bit quieter overall, and it rolls off with how
+/// far Steve stands from the sound's position (1.0 right next to it, ~0.5 at
+/// 14 units, quiet floor 0.25).
+fn shot_volume(player: Vec3, pos: Vec3, vol: f32) -> f32 {
+    vol * 0.8 * ((1.0 + pos.distance(player) / 14.0).recip()).max(0.25)
+}
+
 /// Towers reload, play their windup draw, and release a shot once the weapon
 /// is aimed: projectiles leave from the muzzle along the aimed path.
 #[allow(clippy::too_many_arguments)]
@@ -1544,11 +1593,14 @@ fn tower_shooting(
     mut towers: Query<(&mut Tower, &TowerRig, Has<Upgrading>)>,
     mut barrels: Query<(&GlobalTransform, &TowerBarrel, &mut Recoil)>,
     mut mobs: Query<(Entity, &mut Mob, &GlobalTransform, &MobVelocity), Without<Dying>>,
+    player: Query<&Transform, With<Player>>,
     laser_mesh: Res<LaserMesh>,
     mut laser_mats: ResMut<Assets<LaserMaterial>>,
     lib: Res<crate::audio::SoundLibrary>,
 ) {
     use crate::fx::{FxLook, fx_material};
+    // loudness anchor: shots fade with how far Steve is from the tower
+    let pp = player.single().map(|t: &Transform| t.translation).unwrap_or_default();
     let dt = time.delta_secs();
     for (mut tower, rig, upgrading) in towers.iter_mut() {
         // while Steve is upgrading the tower it cannot shoot
@@ -1639,8 +1691,10 @@ fn tower_shooting(
                 mult *= 0.6;
             }
             crate::fx::light_flash(&mut commands, muzzle, Color::srgb(0.75, 0.4, 1.0), 15000.0, 9.0, 0.2);
-            crate::audio::play_at(&mut commands, &lib.laser_heavy, muzzle, 0.6, 1.0);
-            crate::audio::play_at(&mut commands, &lib.laser_small, muzzle + Vec3::Y * 0.3, 0.4, 1.2);
+            // icy whoosh for the shot itself (laser_light pitched way down);
+            // the thin laser_small overlay on top keeps the electric zap
+            crate::audio::play_at(&mut commands, &lib.laser_light, muzzle, shot_volume(pp, muzzle, 0.85), 0.65);
+            crate::audio::play_at(&mut commands, &lib.laser_small, muzzle + Vec3::Y * 0.3, shot_volume(pp, muzzle, 0.4), 1.2);
             continue;
         }
 
@@ -1701,13 +1755,18 @@ fn tower_shooting(
             4.0,
         );
         crate::fx::poof(&mut commands, muzzle - Vec3::Y * 0.4, muzzle_tint.with_alpha(1.0), &cube, &mut materials, 3, 1.4, 0.1);
-        let (snd, spd) = match tower.kind {
-            TowerKind::Cannon => (&lib.cannon_fire, 1.0), // deep thump
-            TowerKind::Blaze => (&lib.laser_light, 0.85), // fire whoosh
-            TowerKind::SnowGolem => (&lib.shield_hit, 1.15), // frosty thunk
-            _ => (&lib.arrow_hit, 0.8),                   // bow twang
-        };
-        crate::audio::play_at(&mut commands, snd, muzzle, 0.5, spd);
+        // snow golem: rotate the crunchy footstep_snow takes so repeated
+        // snowballs never sound identical
+        if tower.kind == TowerKind::SnowGolem {
+            crate::audio::play_variants(&mut commands, &lib.footstep_snow, Some(muzzle), shot_volume(pp, muzzle, 0.65), 1.1);
+        } else {
+            let (snd, spd) = match tower.kind {
+                TowerKind::Cannon => (&lib.cannon_fire, 1.0), // deep thump
+                TowerKind::Blaze => (&lib.laser_light, 0.85), // fire whoosh
+                _ => (&lib.arrow_hit, 0.8),                   // bow twang
+            };
+            crate::audio::play_at(&mut commands, snd, muzzle, shot_volume(pp, muzzle, 0.5), spd);
+        }
 
         // ---- the projectile ----
         let (style, scale, mat) = match tower.kind {
@@ -1793,11 +1852,14 @@ fn projectile_update(
     p_quad: Res<crate::fx::ParticleQuad>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut projectiles: Query<(Entity, &mut Transform, &mut Projectile)>,
+    mut projectiles: Query<(Entity, &mut Transform, &mut Projectile), Without<Player>>,
     mut mobs: Query<(Entity, &mut Mob, &GlobalTransform, &MobVelocity, Has<Dying>)>,
+    player: Query<&Transform, With<Player>>,
     lib: Res<crate::audio::SoundLibrary>,
 ) {
     let dt = time.delta_secs();
+    // impact loudness fades with Steve's distance from the fight
+    let pp = player.single().map(|t: &Transform| t.translation).unwrap_or_default();
     for (p_entity, mut p_tf, mut proj) in projectiles.iter_mut() {
         proj.t += dt;
         // re-aim at the living target (lead included) so a mob that turns a
@@ -1917,7 +1979,7 @@ fn projectile_update(
                 // splash of blocky fire where it lands
                 crate::fx::fire_column(&mut commands, ground, &cube, &mut materials, 4);
                 crate::fx::light_flash(&mut commands, hit_pos, Color::srgb(1.0, 0.5, 0.1), 8000.0, 6.0, 0.2);
-                crate::audio::play_at(&mut commands, &lib.explosion_crunch, hit_pos, 0.5, rand::rng().random_range(0.95..1.1));
+                crate::audio::play_at(&mut commands, &lib.explosion_crunch, hit_pos, shot_volume(pp, hit_pos, 0.5), rand::rng().random_range(0.95..1.1));
             }
             ProjStyle::Snow => {
                 // chill: slows the mob and tints it icy blue (frozen_tint)
@@ -1929,10 +1991,10 @@ fn projectile_update(
                 crate::fx::poof(&mut commands, hit_pos - Vec3::Y * 0.4, Color::srgb(0.75, 0.9, 1.0), &cube, &mut materials, 5, 1.4, 0.14);
                 // frost ring spreading over the ground
                 crate::fx::ground_ring(&mut commands, ground, Color::srgb(0.6, 0.85, 1.0), 1.8, 0.35, &mut meshes, &mut materials);
-                crate::audio::play_at(&mut commands, &lib.shield_hit, hit_pos, 0.5, rand::rng().random_range(1.0..1.15));
+                crate::audio::play_at(&mut commands, &lib.shield_hit, hit_pos, shot_volume(pp, hit_pos, 0.5), rand::rng().random_range(1.0..1.15));
             }
             ProjStyle::Tnt => {
-                crate::audio::play_at(&mut commands, &lib.explosion_crunch, hit_pos, 0.5, rand::rng().random_range(0.9..1.05));
+                crate::audio::play_at(&mut commands, &lib.explosion_crunch, hit_pos, shot_volume(pp, hit_pos, 0.5), rand::rng().random_range(0.9..1.05));
             }
             ProjStyle::Arrow => {
                 // small wooden splinter pop
@@ -1951,7 +2013,7 @@ fn projectile_update(
                     },
                 );
                 if live_target {
-                    crate::audio::play_at(&mut commands, &lib.hit_light, hit_pos, 0.5, rand::rng().random_range(0.95..1.1));
+                    crate::audio::play_at(&mut commands, &lib.hit_light, hit_pos, shot_volume(pp, hit_pos, 0.5), rand::rng().random_range(0.95..1.1));
                 }
             }
         }
@@ -1966,7 +2028,7 @@ fn projectile_update(
             // the visible boom: compact blast (playtest: full-size smoke
             // covered the whole screen) — fireball + ring + a little smoke
             crate::fx::explosion(&mut commands, ground, &cube, &mut materials, &mut meshes, &p_sprites, &p_quad, 0.6);
-            crate::audio::play_at(&mut commands, &lib.explosion, hit_pos, 0.7, rand::rng().random_range(0.9..1.1));
+            crate::audio::play_at(&mut commands, &lib.explosion, hit_pos, shot_volume(pp, hit_pos, 0.7), rand::rng().random_range(0.9..1.1));
         }
     }
 }

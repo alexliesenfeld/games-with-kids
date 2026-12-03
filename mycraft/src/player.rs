@@ -11,6 +11,11 @@ pub struct Player {
     pub grounded: bool,
 }
 
+/// Click-to-move destination on the ground (world XZ). Set by clicking an
+/// empty map spot (towers.rs `build_click`); any manual input cancels it.
+#[derive(Resource, Default)]
+pub struct MoveTarget(pub Option<Vec2>);
+
 /// Where the player starts.
 pub const SPAWN_TILE: (i32, i32) = (4, 12);
 /// How close the player must be to a tile to build on it.
@@ -181,11 +186,13 @@ fn spawn_player(
 }
 
 /// WASD movement relative to the camera, jumping, and world-bounds clamping.
+/// Also walks Steve to `MoveTarget` when the player clicked the ground.
 fn player_movement(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
     rig: Res<CameraRig>,
+    mut move_target: ResMut<MoveTarget>,
     player: Single<(&mut Transform, &mut Player), With<Player>>,
 ) {
     let (mut tf, mut pl) = player.into_inner();
@@ -216,6 +223,8 @@ fn player_movement(
     }
 
     if input != Vec2::ZERO {
+        // any manual input overrides and cancels click-to-move
+        move_target.0 = None;
         // keyboard input is digital (normalize to full speed); analog stick
         // input keeps its magnitude so slight tilts = walking slowly
         let mag = input.length().min(1.0);
@@ -230,6 +239,19 @@ fn player_movement(
         let angle = dir.y.atan2(dir.x);
         let want = Quat::from_rotation_y(-angle + std::f32::consts::FRAC_PI_2);
         tf.rotation = tf.rotation.slerp(want, (14.0 * time.delta_secs()).min(1.0));
+    } else if let Some(dst) = move_target.0 {
+        // click-to-move: walk straight to the clicked point, stop on arrival
+        let to = dst - Vec2::new(tf.translation.x, tf.translation.z);
+        if to.length() <= 0.3 {
+            move_target.0 = None;
+        } else {
+            let dir = to / to.length();
+            tf.translation.x += dir.x * MOVE_SPEED * time.delta_secs();
+            tf.translation.z += dir.y * MOVE_SPEED * time.delta_secs();
+            let angle = dir.y.atan2(dir.x);
+            let want = Quat::from_rotation_y(-angle + std::f32::consts::FRAC_PI_2);
+            tf.rotation = tf.rotation.slerp(want, (14.0 * time.delta_secs()).min(1.0));
+        }
     }
 
     // jump
@@ -259,11 +281,12 @@ fn player_footsteps(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
+    move_target: Res<MoveTarget>,
     player: Single<(&Transform, &Player), With<Player>>,
     lib: Res<crate::audio::SoundLibrary>,
     mut step_timer: ResMut<FootstepTimer>,
 ) {
-    let mut moving = keys.any_pressed(MOVE_KEYS);
+    let mut moving = keys.any_pressed(MOVE_KEYS) || move_target.0.is_some();
     for pad in gamepads.iter() {
         if let Some(x) = pad.get(GamepadAxis::LeftStickX) {
             if x.abs() > 0.25 {
@@ -309,10 +332,11 @@ fn player_limb_animation(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
+    move_target: Res<MoveTarget>,
     player: Query<(&Children, &Player), With<Player>>,
     mut limbs: Query<(&Limb, &mut Transform)>,
 ) {
-    let mut moving = keys.any_pressed(MOVE_KEYS);
+    let mut moving = keys.any_pressed(MOVE_KEYS) || move_target.0.is_some();
     for pad in gamepads.iter() {
         if let Some(x) = pad.get(GamepadAxis::LeftStickX) {
             if x.abs() > 0.25 {
@@ -352,6 +376,7 @@ pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FootstepTimer>()
+            .init_resource::<MoveTarget>()
             .add_systems(Startup, spawn_player)
             .add_systems(
                 Update,

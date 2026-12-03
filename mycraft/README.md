@@ -38,9 +38,11 @@ browser (`?play=1&demo=1`).
 | **1–5** | Select Archer / Snow Golem / TNT / Blaze / Ender Crystal |
 | **Left-click** | Build the selected tower on a nearby tile (green ghost = OK) |
 | **Left-click a tower** | Open its panel (upgrade / sell / repair) |
+| **Left-click the ground** | Walk there (when the click isn't a build/panel action) |
 | **Right-click a tower** | Start an upgrade (2.5 s cast — the tower can't shoot while upgrading) |
 | **R** | Repair a creeper-damaged tower (Steve must stand close, 25 emeralds) |
 | **Esc** | Deselect tower |
+| **F** | Toggle fullscreen (browser Fullscreen API / native window mode) |
 | **R** | Restart after game over |
 | **P** | Pause & settings — **New game [N]** restarts the run at any time |
 

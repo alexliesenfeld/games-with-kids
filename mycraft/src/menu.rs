@@ -32,6 +32,19 @@ struct MainMenu;
 #[derive(Component)]
 struct PlayButton;
 
+/// The menu's "Play in fullscreen" checkbox (label updated on toggle).
+#[derive(Component)]
+struct FullscreenBox;
+
+/// Label text for the fullscreen checkbox at its current state.
+fn fullscreen_label(on: bool) -> String {
+    if on {
+        "[ x ]  Play in fullscreen".to_string()
+    } else {
+        "[  ]  Play in fullscreen".to_string()
+    }
+}
+
 /// Menu music controller: (re)start the calm menu loop whenever we're in the
 /// menu and it isn't already playing. Sets `MusicTrack` so this runs once per
 /// entry — previously it spawned a new loop EVERY FRAME while in the menu,
@@ -53,15 +66,15 @@ fn menu_on_enter(
 
 /// Build the menu overlay. Textures may not exist yet if we entered the state
 /// during the first frame — retry next frame via `menu_setup_retry`.
-fn menu_setup(mut commands: Commands, textures: Option<Res<Textures>>) {
+fn menu_setup(mut commands: Commands, textures: Option<Res<Textures>>, fullscreen: Res<FullscreenPref>) {
     let Some(textures) = textures else {
         return; // Startup textures not built yet; OnEnter runs before them on boot
     };
-    menu_build(&mut commands, &textures);
+    menu_build(&mut commands, &textures, &fullscreen);
 }
 
 /// The actual overlay builder, also used by the one-frame retry.
-fn menu_build(commands: &mut Commands, textures: &Textures) {
+fn menu_build(commands: &mut Commands, textures: &Textures, fullscreen: &FullscreenPref) {
     commands
         .spawn((
             Node {
@@ -152,6 +165,39 @@ fn menu_build(commands: &mut Commands, textures: &Textures) {
                     }
                 },
             );
+            // fullscreen checkbox
+            p.spawn((
+                Button,
+                Node {
+                    padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
+                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.12, 0.18, 0.28, 0.9)),
+                FullscreenBox,
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    crate::ui::text_node(fullscreen_label(fullscreen.0), 15.0, crate::ui::TEXT),
+                    FullscreenBox,
+                ));
+            })
+            .observe(
+                |_: On<Pointer<Click>>,
+                 mut pref: ResMut<FullscreenPref>,
+                 mut text: Query<&mut Text, With<FullscreenBox>>,
+                 mut commands: Commands,
+                 lib: Res<audio::SoundLibrary>| {
+                    pref.0 = !pref.0;
+                    // apply inside the click gesture (browsers require user
+                    // activation for the Fullscreen API)
+                    crate::apply_fullscreen(pref.0);
+                    if let Ok(mut t) = text.single_mut() {
+                        t.0 = fullscreen_label(pref.0);
+                    }
+                    audio::play(&mut commands, &lib.ui_click, 0.6, 1.0);
+                },
+            );
             // hint
             p.spawn(crate::ui::text_node(
                 "click PLAY  ·  press Enter  ·  or press Start on your gamepad".to_string(),
@@ -231,13 +277,14 @@ fn menu_on_exit(mut commands: Commands, menu: Query<Entity, With<MainMenu>>) {
 fn menu_setup_retry(
     mut commands: Commands,
     textures: Option<Res<Textures>>,
+    fullscreen: Res<FullscreenPref>,
     menu: Query<(), With<MainMenu>>,
 ) {
     let Some(textures) = textures else {
         return;
     };
     if menu.is_empty() {
-        menu_build(&mut commands, &textures);
+        menu_build(&mut commands, &textures, &fullscreen);
     }
 }
 

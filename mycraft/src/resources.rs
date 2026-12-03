@@ -66,17 +66,24 @@ pub struct Game {
     pub base_hp: i32,
     pub max_base_hp: i32,
     pub wave: u32,
+    /// Points earned for kills this run (see mobs.rs: kill = mob max_hp).
+    pub score: u32,
     pub game_over: bool,
     /// red flash energy 0..1 for the damage vignette (decays every frame)
     pub vignette: f32,
 }
 
+/// User wants the game in fullscreen — toggled by the menu checkbox and the
+/// F key (the checkbox shows this state; applied via main.rs
+/// `apply_fullscreen` / the desktop window-mode sync).
+#[derive(Resource, Default)]
+pub struct FullscreenPref(pub bool);
+
 /// User settings, edited live by the settings screen (P key / Start button).
 /// Graphics toggles take effect immediately; audio faders are read by the
 /// audio module every frame.
 #[derive(Resource, Clone)]
-pub struct Settings {
-    /// Camera orbit speed multiplier (right-drag / right stick).
+pub struct Settings {    /// Camera orbit speed multiplier (right-drag / right stick).
     /// 1.0 was tuned way too hot for mouse deltas — 0.5 is the new default.
     pub mouse_sensitivity: f32,
     /// Zoom wheel speed multiplier (1.0 = legacy, 0.6 = new gentler default).
@@ -130,6 +137,7 @@ impl Default for Game {
             base_hp: 20,
             max_base_hp: 20,
             wave: 1,
+            score: 0,
             game_over: false,
             vignette: 0.0,
         }
@@ -281,9 +289,13 @@ pub struct SpawnPop(pub Timer);
 #[derive(Component)]
 pub struct BuildPop(pub Timer);
 
-/// Endermen blink forward every few seconds.
+/// Endermen blink forward every few seconds — but only `left` times: they
+/// chain-blinked across whole lanes and towers couldn't catch them.
 #[derive(Component)]
-pub struct Teleport(pub Timer);
+pub struct Teleport {
+    pub timer: Timer,
+    pub left: u8,
+}
 
 /// A tower built by the player. `hp` is damaged by creeper blasts; Steve can
 /// repair it (panel button) when standing close.

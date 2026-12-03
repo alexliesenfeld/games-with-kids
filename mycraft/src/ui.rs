@@ -15,6 +15,10 @@ pub(crate) const TEXT_DIM: Color = Color::srgb(0.65, 0.72, 0.8);
 enum HudText {
     Emeralds,
     Wave,
+    Score,
+    /// final score line on the game-over overlay (same Text query — a second
+    /// query over `&mut Text` here would be a B0001 conflict)
+    FinalScore,
     Hp,
     Announce,
     Clock,
@@ -395,6 +399,7 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
             });
             p.spawn((text_node(String::new(), 16.0, TEXT), HudText::Wave));
             p.spawn((text_node(String::new(), 14.0, Color::srgb(0.75, 0.8, 0.9)), HudText::Clock));
+            p.spawn((text_node(String::new(), 16.0, TEXT), HudText::Score));
             // heart icon + hp
             p.spawn((Node {
                 flex_direction: FlexDirection::Row,
@@ -503,11 +508,13 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
         .with_children(|p| {
             for line in [
                 "WASD / Q E move · Space jump",
+                "Click the ground to walk there",
                 "Right-drag look · Scroll zoom",
                 "←/→ rotate camera",
                 "1-5 pick tower · Click to build",
                 "Right-click a tower to upgrade",
                 "P pause / new game · Esc deselect",
+                "F fullscreen",
             ] {
                 p.spawn(text_node(line.to_string(), 12.0, TEXT));
             }
@@ -667,6 +674,8 @@ pub fn setup_ui(mut commands: Commands, textures: Res<Textures>) {
                 42.0,
                 Color::srgb(1.0, 0.4, 0.4),
             ));
+            // final score, filled in by `update_hud`
+            p.spawn((text_node(String::new(), 22.0, ACCENT), HudText::FinalScore));
             p.spawn(text_node("Press R to try again".to_string(), 20.0, TEXT));
         });
 
@@ -989,6 +998,8 @@ fn update_hud(
             HudText::Emeralds => format!("{} emeralds", game.emeralds),
             HudText::Wave => format!("Wave {}", game.wave),
             HudText::Hp => format!("Base: {}/{}", game.base_hp.max(0), game.max_base_hp),
+            HudText::Score => format!("Score: {}", game.score),
+            HudText::FinalScore => format!("Wave {} · Score {}", game.wave, game.score),
             HudText::Clock => {
                 let icon = if tod.is_night() { "🌙" } else { "☀️" };
                 format!("{} Day {} · {}", icon, tod.day, tod.clock_string())
